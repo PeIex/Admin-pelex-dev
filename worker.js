@@ -23,6 +23,49 @@ const LEDGER_HOOK = /^\/hooks\/(paystack|flutterwave)\/[^/]+$/;
 const FORWARD_HOOKS = ['/hooks/paystack', '/hooks/user-created', '/emails/product-update'];
 
 const enc = new TextEncoder();
+
+// Best-effort per-isolate guest issuance limits; configure edge-wide limits in Cloudflare too.
+const guestRate = new Map();
+function rateAllowed(key, limit, windowMs) {
+  const now = Date.now();
+  let item = guestRate.get(key);
+  if (!item || now - item.start >= windowMs) item = { start: now, count: 0 };
+  item.count += 1; guestRate.set(key, item);
+  if (guestRate.size > 5000) for (const [k, v] of guestRate) if (now - v.start > 86400000) guestRate.delete(k);
+  return item.count <= limit;
+}
+function base64url(bytes) {
+  let binary = '';
+  for (const b of new Uint8Array(bytes)) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/=/g, '').replace(/\\+/g, '-').replace(/\\//g, '_');
+}
+async function guestSigningSecret(env) {
+  if (env.SIGNING_SECRET) return String(env.SIGNING_SECRET);
+  if (env.SUPABASE_SERVICE_KEY) {
+    const digest = await crypto.subtle.digest('SHA-256', enc.encode('pelex-media-signing:' + env.SUPABASE_SERVICE_KEY));
+    return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  return '';
+}
+async function issueGuestToken(env) {
+  const secret = await guestSigningSecret(env);
+  if (!secret) return null;
+  const payload = { id: Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join(''), exp: Date.now() + 30 * 60 * 1000 };
+  const body = base64url(enc.encode(JSON.stringify(payload)));
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = base64url(await crypto.subtle.sign('HMAC', key, enc.encode(body)));
+  return { token: 'g1.' + body + '.' + signature, expiresIn: payload.exp - Date.now() };
+}
+async function handleGuestRequest(request, env, reply) {
+  if (request.method !== 'POST') return reply(405, { error: 'Method not allowed.' });
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  if (!rateAllowed('gip:' + ip, 10, 60000) || !rateAllowed('gday:' + ip, 60, 86400000)) return reply(429, { error: 'Too many requests. Wait a moment and try again.' });
+  if (Number(request.headers.get('Content-Length') || 0) > 16384) return reply(413, { error: 'Request too large.' });
+  try { await request.clone().text(); } catch (_) { return reply(400, { error: 'Bad request.' }); }
+  const guest = await issueGuestToken(env);
+  if (!guest) return reply(503, { error: 'Guest access is not configured yet.' });
+  return reply(200, guest);
+}
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 
 async function hmacSha512Hex(secret, body) {
@@ -163,6 +206,11 @@ export default {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: okOrigin ? 204 : 403, headers: safeHeaders(cors) });
     }
+    if (url.pathname === '/auth/guest') {
+      if (!okOrigin) return reply(403, { error: 'This address only works from the Pelex site.' });
+      return await handleGuestRequest(request, env, reply);
+    }
+
     // Full backend inventory. A configured key is not a live-provider test;
     // this endpoint reports configuration and migration status separately.
     if (url.pathname === '/health' && request.method === 'GET') {
