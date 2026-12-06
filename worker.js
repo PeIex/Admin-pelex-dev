@@ -41,8 +41,9 @@ function base64url(bytes) {
 }
 async function guestSigningSecret(env) {
   if (env.SIGNING_SECRET) return String(env.SIGNING_SECRET);
-  if (env.SUPABASE_SERVICE_KEY) {
-    const digest = await crypto.subtle.digest('SHA-256', enc.encode('pelex-media-signing:' + env.SUPABASE_SERVICE_KEY));
+  const serviceKey = env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
+  if (serviceKey) {
+    const digest = await crypto.subtle.digest('SHA-256', enc.encode('pelex-media-signing:' + serviceKey));
     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
   }
   return '';
