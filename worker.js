@@ -176,6 +176,7 @@ function safeHeaders(extra) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const healthPath = url.pathname.replace(/\\/+$/, '') || '/';
     const allowed = String(env.ALLOWED_ORIGINS || 'https://pelex.tech,https://www.pelex.tech')
       .split(',').map(s => s.trim()).filter(Boolean);
     const origin = request.headers.get('Origin') || '';
@@ -214,7 +215,7 @@ export default {
 
     // Full backend inventory. A configured key is not a live-provider test;
     // this endpoint reports configuration and migration status separately.
-    if (url.pathname === '/health' && request.method === 'GET') {
+    if ((healthPath === '/health' || healthPath === '/') && request.method === 'GET') {
       const providerDefs = [
         ['openrouter', 'OPENROUTER_API_KEY', ['OPENROUTER_MODELS', 'OPENROUTER_CODE_MODELS', 'OPENROUTER_VISION_MODELS']],
         ['groq', 'GROQ_API_KEY', ['GROQ_MODEL', 'GROQ_MODELS', 'GROQ_VISION_MODEL']],
@@ -258,6 +259,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
+        worker_build: 'pelex-edge-shield-health-route-v2',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
