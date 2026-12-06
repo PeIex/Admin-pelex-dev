@@ -176,7 +176,7 @@ function safeHeaders(extra) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const healthPath = url.pathname.replace(/\\/+$/, '') || '/';
+    const healthPath = url.pathname.replace(/\/+$/, '') || '/';
     const allowed = String(env.ALLOWED_ORIGINS || 'https://pelex.tech,https://www.pelex.tech')
       .split(',').map(s => s.trim()).filter(Boolean);
     const origin = request.headers.get('Origin') || '';
