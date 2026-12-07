@@ -254,7 +254,7 @@ function providerCandidates(env,task) {
       {'HTTP-Referer':'https://pelex.tech','X-Title':'Pelex'});
     else if(id==='groq')add(id,env.GROQ_BASE||'https://api.groq.com/openai/v1',env.GROQ_API_KEY,
       task==='vision'?(env.GROQ_VISION_MODEL?[env.GROQ_VISION_MODEL]:[]):modelList(env.GROQ_MODELS||env.GROQ_MODEL,'openai/gpt-oss-120b,openai/gpt-oss-20b'));
-    else if(id==='nvidia'&&task!=='vision')add(id,env.NVIDIA_BASE||'https://integrate.api.nvidia.com/v1',env.NVIDIA_API_KEY,modelList(env.NVIDIA_MODELS,'poolside/laguna-xs-2.1,minimaxai/minimax-m3.1-flash'));
+    else if(id==='nvidia'&&task!=='vision')add(id,env.NVIDIA_BASE||'https://integrate.api.nvidia.com/v1',env.NVIDIA_API_KEY,modelList(env.NVIDIA_MODELS,'nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3.5-super-vl-120b-a12b'));
     else if(id==='cloudflare'&&task!=='vision'&&env.CF_ACCOUNT_ID)add(id,env.CF_AI_BASE||('https://api.cloudflare.com/client/v4/accounts/'+env.CF_ACCOUNT_ID+'/ai/v1'),env.CF_API_TOKEN,modelList(env.CF_MODELS||env.CF_MODEL,'@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/qwen/qwen2.5-coder-32b-instruct,@cf/deepseek-ai/deepseek-r1-distill-qwen-32b'));
     else if(id==='gemini')add(id,env.GEMINI_BASE||'https://generativelanguage.googleapis.com/v1beta/openai',env.GEMINI_API_KEY,modelList(env.GEMINI_MODELS||env.GEMINI_MODEL,'gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite'));
     else if(id==='sambanova'&&task!=='vision')add(id,env.SAMBANOVA_BASE||'https://api.sambanova.ai/v1',env.SAMBANOVA_API_KEY,modelList(env.SAMBANOVA_MODELS||env.SAMBANOVA_MODEL,'Meta-Llama-3.3-70B-Instruct').filter(x=>x.toLowerCase()!=='qwen3-32b'));
@@ -415,7 +415,7 @@ export default {
         ['groq', 'GROQ_API_KEY', ['GROQ_MODEL', 'GROQ_MODELS', 'GROQ_VISION_MODEL']],
         ['gemini', 'GEMINI_API_KEY', ['GEMINI_MODEL', 'GEMINI_MODELS']],
         ['anthropic', 'ANTHROPIC_API_KEY', ['ANTHROPIC_BASE', 'ANTHROPIC_VERSION']],
-        ['nvidia', 'NVIDIA_API_KEY', ['NVIDIA_MODELS']],
+        ['nvidia', 'NVIDIA_API_KEY', ['NVIDIA_BASE', 'NVIDIA_MODELS']],
         ['sambanova', 'SAMBANOVA_API_KEY', ['SAMBANOVA_MODEL', 'SAMBANOVA_MODELS']],
         ['cloudflare_ai', 'CF_API_TOKEN', ['CF_ACCOUNT_ID', 'CF_MODEL', 'CF_MODELS']]
       ];
