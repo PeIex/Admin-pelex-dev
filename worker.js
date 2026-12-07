@@ -230,25 +230,76 @@ function chatSystemPrompt(metadata) {
     'Today: '+new Date().toISOString().slice(0,10)+'.'
   ].join('\n');
 }
-async function requestChatModel(env,messages) {
-  const candidates=[];
-  if(env.OPENROUTER_API_KEY)for(const model of String(env.OPENROUTER_MODELS||'openrouter/free').split(',').map(x=>x.trim()).filter(Boolean))
-    candidates.push({name:'OpenRouter',url:String(env.OPENROUTER_BASE||'https://openrouter.ai/api/v1').replace(/\/+$/,'')+'/chat/completions',key:env.OPENROUTER_API_KEY,model});
-  if(env.GROQ_API_KEY)for(const model of String(env.GROQ_MODELS||env.GROQ_MODEL||'openai/gpt-oss-120b,openai/gpt-oss-20b').split(',').map(x=>x.trim()).filter(Boolean))
-    candidates.push({name:'Groq',url:String(env.GROQ_BASE||'https://api.groq.com/openai/v1').replace(/\/+$/,'')+'/chat/completions',key:env.GROQ_API_KEY,model});
-  if(!candidates.length)throw new Error('No supported chat provider is configured.');
+function modelList(value,fallback) {
+  return String(value||fallback||'').split(',').map(x=>x.trim()).filter(Boolean);
+}
+function providerCandidates(env,task) {
+  const defaults={
+    general:['groq','openrouter','nvidia','cloudflare','gemini','mistral','sambanova','claude'],
+    coding:['gemini','groq','nvidia','openrouter','mistral','sambanova','cloudflare','claude'],
+    data:['sambanova','groq','nvidia','gemini','openrouter','mistral','cloudflare','claude'],
+    vision:['groq','gemini','openrouter','claude']
+  };
+  const configured=modelList(env['ROUTE_'+task.toUpperCase()],defaults[task]||defaults.general);
+  const route=[...new Set([...configured,...(defaults[task]||defaults.general)])];
+  const out=[];
+  const add=(id,base,key,models,extra={})=>{
+    if(!key||!base)return;
+    for(const model of models)out.push({id,name:id+':'+model,url:String(base).replace(/\/+$/,'')+'/chat/completions',key,model,extra,kind:'openai'});
+  };
+  for(const id of route){
+    if(id==='openrouter')add(id,env.OPENROUTER_BASE||'https://openrouter.ai/api/v1',env.OPENROUTER_API_KEY,
+      task==='vision'&&env.OPENROUTER_VISION_MODELS?modelList(env.OPENROUTER_VISION_MODELS):task==='coding'&&env.OPENROUTER_CODE_MODELS? [...modelList(env.OPENROUTER_CODE_MODELS),...modelList(env.OPENROUTER_MODELS,'openrouter/free').filter(x=>!modelList(env.OPENROUTER_CODE_MODELS).includes(x))]:modelList(env.OPENROUTER_MODELS,'openrouter/free'),
+      {'HTTP-Referer':'https://pelex.tech','X-Title':'Pelex'});
+    else if(id==='groq')add(id,env.GROQ_BASE||'https://api.groq.com/openai/v1',env.GROQ_API_KEY,
+      task==='vision'?(env.GROQ_VISION_MODEL?[env.GROQ_VISION_MODEL]:[]):modelList(env.GROQ_MODELS||env.GROQ_MODEL,'openai/gpt-oss-120b,openai/gpt-oss-20b'));
+    else if(id==='nvidia'&&task!=='vision')add(id,env.NVIDIA_BASE||'https://integrate.api.nvidia.com/v1',env.NVIDIA_API_KEY,modelList(env.NVIDIA_MODELS,'poolside/laguna-xs-2.1,minimaxai/minimax-m3.1-flash'));
+    else if(id==='cloudflare'&&task!=='vision'&&env.CF_ACCOUNT_ID)add(id,env.CF_AI_BASE||('https://api.cloudflare.com/client/v4/accounts/'+env.CF_ACCOUNT_ID+'/ai/v1'),env.CF_API_TOKEN,modelList(env.CF_MODELS||env.CF_MODEL,'@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/qwen/qwen2.5-coder-32b-instruct,@cf/deepseek-ai/deepseek-r1-distill-qwen-32b'));
+    else if(id==='gemini')add(id,env.GEMINI_BASE||'https://generativelanguage.googleapis.com/v1beta/openai',env.GEMINI_API_KEY,modelList(env.GEMINI_MODELS||env.GEMINI_MODEL,'gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite'));
+    else if(id==='mistral'&&task!=='vision')add(id,env.MISTRAL_BASE||'https://api.mistral.ai/v1',env.MISTRAL_API_KEY,[task==='coding'?(env.MISTRAL_CODE_MODEL||'codestral-latest'):(env.MISTRAL_MODEL||'mistral-large-latest')]);
+    else if(id==='sambanova'&&task!=='vision')add(id,env.SAMBANOVA_BASE||'https://api.sambanova.ai/v1',env.SAMBANOVA_API_KEY,modelList(env.SAMBANOVA_MODELS||env.SAMBANOVA_MODEL,'Meta-Llama-3.3-70B-Instruct').filter(x=>x.toLowerCase()!=='qwen3-32b'));
+    else if(id==='claude'&&env.ANTHROPIC_API_KEY&&task!=='vision')out.push({id,name:'claude:'+(env.ANTHROPIC_MODEL||'claude-haiku-5-5'),url:(env.ANTHROPIC_BASE||'https://api.anthropic.com')+'/v1/messages',key:env.ANTHROPIC_API_KEY,model:env.ANTHROPIC_MODEL||'claude-haiku-5-5',kind:'anthropic'});
+  }
+  return out;
+}
+function anthropicMessages(messages) {
+  let system='';
+  const converted=[];
+  for(const m of messages){
+    if(m.role==='system'){system+=(system?'\n\n':'')+m.content;continue;}
+    if(m.role==='assistant'||m.role==='user')converted.push({role:m.role,content:m.content});
+  }
+  return {system,messages:converted};
+}
+async function requestChatModel(env,messages,task) {
+  const candidates=providerCandidates(env,task||'general');
+  if(!candidates.length)throw new Error('No configured model provider is available for this request.');
   let last;
   for(const p of candidates){
     try{
-      const r=await fetch(p.url,{method:'POST',headers:{Authorization:'Bearer '+p.key,'Content-Type':'application/json'},body:JSON.stringify({model:p.model,messages,temperature:0.6,max_tokens:1800}),signal:AbortSignal.timeout(45000)});
-      const j=await r.json().catch(()=>({}));
-      if(!r.ok){last=new Error(p.name+' returned '+r.status);continue;}
-      const answer=j&&j.choices&&j.choices[0]&&j.choices[0].message&&j.choices[0].message.content;
+      let response;
+      if(p.kind==='anthropic'){
+        const a=anthropicMessages(messages);
+        response=await fetch(p.url,{method:'POST',headers:{'x-api-key':p.key,'anthropic-version':env.ANTHROPIC_VERSION||'2023-06-01','Content-Type':'application/json'},body:JSON.stringify({model:p.model,max_tokens:1800,system:a.system,messages:a.messages}),signal:AbortSignal.timeout(45000)});
+      }else{
+        response=await fetch(p.url,{method:'POST',headers:{Authorization:'Bearer '+p.key,'Content-Type':'application/json',...p.extra},body:JSON.stringify({model:p.model,messages,temperature:0.6,max_tokens:p.id==='groq'?1000:1800}),signal:AbortSignal.timeout(45000)});
+      }
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok){
+        last=new Error(p.name+' returned '+response.status);
+        // Authentication/billing failures disable this provider for this turn;
+        // invalid model IDs move to the next configured model/provider.
+        if([401,402,403].includes(response.status))break;
+        continue;
+      }
+      const answer=p.kind==='anthropic'
+        ?(Array.isArray(data.content)?data.content.filter(x=>x.type==='text').map(x=>x.text).join('\n'):'')
+        :(data&&data.choices&&data.choices[0]&&data.choices[0].message&&data.choices[0].message.content);
       if(typeof answer==='string'&&answer.trim())return answer.trim();
       last=new Error(p.name+' returned an empty answer');
     }catch(e){last=e;}
   }
-  throw last||new Error('All chat providers failed.');
+  throw last||new Error('Every configured model failed.');
 }
 function sseResponse(output,steps) {
   const body='event: text\ndata: '+JSON.stringify({output})+'\n\nevent: done\ndata: '+JSON.stringify({steps})+'\n\n';
@@ -279,9 +330,10 @@ async function handleNativeChat(request,env,reply,stream) {
   delete metadata.history;delete metadata.accessToken;delete metadata.userId;delete metadata.images;
   const saved=await readChatMemory(env,who,sid);
   const history=clientHistory.length>saved.length?clientHistory:saved;
+  const task= /```|\b(code|function|bug|debug|script|html|css|javascript|typescript|python|react|node|sql|api|regex|compile|syntax)\b/i.test(text)?'coding':/\b(csv|json|spreadsheet|excel|dataset|statistic|average|median|forecast|analysis|chart|graph|budget)\b/i.test(text)?'data':'general';
   const messages=[{role:'system',content:chatSystemPrompt(metadata)},...history,{role:'user',content:text}];
   try{
-    const output=await requestChatModel(env,messages);
+    const output=await requestChatModel(env,messages,task);
     await saveChatMemory(env,who,sid,text,output);
     return stream?sseResponse(output,[]):reply(200,{output,steps:[]});
   }catch(_){return reply(502,{error:'The agent could not reply right now. Please try again shortly.'});}
