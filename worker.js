@@ -235,13 +235,14 @@ function modelList(value,fallback) {
 }
 function providerCandidates(env,task) {
   const defaults={
-    general:['groq','openrouter','nvidia','cloudflare','gemini','mistral','sambanova','claude'],
-    coding:['gemini','groq','nvidia','openrouter','mistral','sambanova','cloudflare','claude'],
-    data:['sambanova','groq','nvidia','gemini','openrouter','mistral','cloudflare','claude'],
+    general:['groq','openrouter','nvidia','cloudflare','gemini','sambanova','claude'],
+    coding:['gemini','groq','nvidia','openrouter','sambanova','cloudflare','claude'],
+    data:['sambanova','groq','nvidia','gemini','openrouter','cloudflare','claude'],
     vision:['groq','gemini','openrouter','claude']
   };
   const configured=modelList(env['ROUTE_'+task.toUpperCase()],defaults[task]||defaults.general);
-  const route=[...new Set([...configured,...(defaults[task]||defaults.general)])];
+  const allowed=new Set(['groq','openrouter','nvidia','cloudflare','gemini','sambanova','claude']);
+  const route=[...new Set([...configured,...(defaults[task]||defaults.general)])].filter(id=>allowed.has(id));
   const out=[];
   const add=(id,base,key,models,extra={})=>{
     if(!key||!base)return;
@@ -256,7 +257,6 @@ function providerCandidates(env,task) {
     else if(id==='nvidia'&&task!=='vision')add(id,env.NVIDIA_BASE||'https://integrate.api.nvidia.com/v1',env.NVIDIA_API_KEY,modelList(env.NVIDIA_MODELS,'poolside/laguna-xs-2.1,minimaxai/minimax-m3.1-flash'));
     else if(id==='cloudflare'&&task!=='vision'&&env.CF_ACCOUNT_ID)add(id,env.CF_AI_BASE||('https://api.cloudflare.com/client/v4/accounts/'+env.CF_ACCOUNT_ID+'/ai/v1'),env.CF_API_TOKEN,modelList(env.CF_MODELS||env.CF_MODEL,'@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/qwen/qwen2.5-coder-32b-instruct,@cf/deepseek-ai/deepseek-r1-distill-qwen-32b'));
     else if(id==='gemini')add(id,env.GEMINI_BASE||'https://generativelanguage.googleapis.com/v1beta/openai',env.GEMINI_API_KEY,modelList(env.GEMINI_MODELS||env.GEMINI_MODEL,'gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite'));
-    else if(id==='mistral'&&task!=='vision')add(id,env.MISTRAL_BASE||'https://api.mistral.ai/v1',env.MISTRAL_API_KEY,[task==='coding'?(env.MISTRAL_CODE_MODEL||'codestral-latest'):(env.MISTRAL_MODEL||'mistral-large-latest')]);
     else if(id==='sambanova'&&task!=='vision')add(id,env.SAMBANOVA_BASE||'https://api.sambanova.ai/v1',env.SAMBANOVA_API_KEY,modelList(env.SAMBANOVA_MODELS||env.SAMBANOVA_MODEL,'Meta-Llama-3.3-70B-Instruct').filter(x=>x.toLowerCase()!=='qwen3-32b'));
     else if(id==='claude'&&env.ANTHROPIC_API_KEY&&task!=='vision')out.push({id,name:'claude:'+(env.ANTHROPIC_MODEL||'claude-haiku-5-5'),url:(env.ANTHROPIC_BASE||'https://api.anthropic.com')+'/v1/messages',key:env.ANTHROPIC_API_KEY,model:env.ANTHROPIC_MODEL||'claude-haiku-5-5',kind:'anthropic'});
   }
@@ -415,7 +415,6 @@ export default {
         ['groq', 'GROQ_API_KEY', ['GROQ_MODEL', 'GROQ_MODELS', 'GROQ_VISION_MODEL']],
         ['gemini', 'GEMINI_API_KEY', ['GEMINI_MODEL', 'GEMINI_MODELS']],
         ['anthropic', 'ANTHROPIC_API_KEY', ['ANTHROPIC_BASE', 'ANTHROPIC_VERSION']],
-        ['mistral', 'MISTRAL_API_KEY', ['MISTRAL_MODEL', 'MISTRAL_CODE_MODEL']],
         ['nvidia', 'NVIDIA_API_KEY', ['NVIDIA_MODELS']],
         ['sambanova', 'SAMBANOVA_API_KEY', ['SAMBANOVA_MODEL', 'SAMBANOVA_MODELS']],
         ['cloudflare_ai', 'CF_API_TOKEN', ['CF_ACCOUNT_ID', 'CF_MODEL', 'CF_MODELS']]
