@@ -189,23 +189,39 @@ function chatSupabase(env) {
 async function readChatMemory(env,who,sid) {
   const sb=chatSupabase(env);if(!sb||!who||!who.uid)return [];
   const q=new URLSearchParams({select:'role,content',user_id:'eq.'+who.uid,agent_id:'eq.general',session_id:'eq.'+sid,order:'id.desc',limit:'40'});
-  try {
-    const r=await fetch(sb.url+'/rest/v1/public_agent_messages?'+q,{headers:{apikey:sb.key,Authorization:'Bearer '+sb.key},signal:AbortSignal.timeout(7000)});
-    if(!r.ok)return [];const rows=await r.json();
-    return Array.isArray(rows)?rows.reverse().filter(x=>['user','assistant'].includes(x.role)&&typeof x.content==='string').slice(-8).map(x=>({role:x.role,content:x.content.slice(0,6000)})):[];
-  }catch(_){return [];}
+  const r=await fetch(sb.url+'/rest/v1/public_agent_messages?'+q,{
+    headers:{apikey:sb.key,Authorization:'Bearer '+sb.key},
+    signal:AbortSignal.timeout(9000)
+  });
+  if(!r.ok)throw new Error('Supabase memory read failed ('+r.status+').');
+  const rows=await r.json();
+  return Array.isArray(rows)?rows.reverse().filter(x=>['user','assistant'].includes(x.role)&&typeof x.content==='string').slice(-16).map(x=>({role:x.role,content:x.content.slice(0,6000)})):[];
 }
 async function saveChatMemory(env,who,sid,userText,answer) {
-  const sb=chatSupabase(env);if(!sb||!who||!who.uid)return;
-  try {
-    await fetch(sb.url+'/rest/v1/public_agent_messages',{
-      method:'POST',headers:{apikey:sb.key,Authorization:'Bearer '+sb.key,'Content-Type':'application/json',Prefer:'return=minimal'},
-      body:JSON.stringify([
-        {user_id:who.uid,agent_id:'general',session_id:sid,role:'user',content:userText},
-        {user_id:who.uid,agent_id:'general',session_id:sid,role:'assistant',content:answer}
-      ]),signal:AbortSignal.timeout(7000)
-    });
-  }catch(_){}
+  const sb=chatSupabase(env);if(!sb||!who||!who.uid)return false;
+  const r=await fetch(sb.url+'/rest/v1/public_agent_messages',{
+    method:'POST',
+    headers:{apikey:sb.key,Authorization:'Bearer '+sb.key,'Content-Type':'application/json',Prefer:'return=minimal'},
+    body:JSON.stringify([
+      {user_id:who.uid,agent_id:'general',session_id:sid,role:'user',content:userText},
+      {user_id:who.uid,agent_id:'general',session_id:sid,role:'assistant',content:answer}
+    ]),
+    signal:AbortSignal.timeout(9000)
+  });
+  if(!r.ok)throw new Error('Supabase memory write failed ('+r.status+').');
+  return true;
+}
+function mergeChatHistory(saved,client,currentText) {
+  const merged=[],seen=new Set();
+  for(const item of [...(saved||[]),...(client||[])]) {
+    if(!item||!['user','assistant'].includes(item.role)||typeof item.content!=='string')continue;
+    const content=item.content.trim().slice(0,6000);
+    if(!content||(item.role==='user'&&content===currentText.trim()))continue;
+    const key=item.role+'|'+content;
+    if(seen.has(key))continue;
+    seen.add(key);merged.push({role:item.role,content});
+  }
+  return merged.slice(-8);
 }
 function safeChatHistory(value,currentText) {
   if(!Array.isArray(value))return [];let total=0;const out=[];
@@ -328,13 +344,20 @@ async function handleNativeChat(request,env,reply,stream) {
   }
   const clientHistory=safeChatHistory(metadata.history,text);
   delete metadata.history;delete metadata.accessToken;delete metadata.userId;delete metadata.images;
-  const saved=await readChatMemory(env,who,sid);
-  const history=clientHistory.length>saved.length?clientHistory:saved;
+  let saved=[];
+  if(who.kind==='user') {
+    try { saved=await readChatMemory(env,who,sid); }
+    catch(_) { return reply(503,{error:'Your conversation memory could not be loaded securely. Please try again.'}); }
+  }
+  const history=mergeChatHistory(saved,clientHistory,text);
   const task= /```|\b(code|function|bug|debug|script|html|css|javascript|typescript|python|react|node|sql|api|regex|compile|syntax)\b/i.test(text)?'coding':/\b(csv|json|spreadsheet|excel|dataset|statistic|average|median|forecast|analysis|chart|graph|budget)\b/i.test(text)?'data':'general';
   const messages=[{role:'system',content:chatSystemPrompt(metadata)},...history,{role:'user',content:text}];
   try{
     const output=await requestChatModel(env,messages,task);
-    await saveChatMemory(env,who,sid,text,output);
+    if(who.kind==='user') {
+      try { await saveChatMemory(env,who,sid,text,output); }
+      catch(_) { return reply(503,{error:'Your reply was generated, but it could not be saved to your conversation memory. Please try again.'}); }
+    }
     return stream?sseResponse(output,[]):reply(200,{output,steps:[]});
   }catch(_){return reply(502,{error:'The agent could not reply right now. Please try again shortly.'});}
 }
