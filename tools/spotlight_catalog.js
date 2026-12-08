@@ -23,7 +23,7 @@ async function request(url, options, ctx, timeoutMs) {
 function video(provider, id, title, channel, thumbnail, url, embedUrl, extra) {
   return Object.assign({ provider, id: String(id), title: clip(title, 300), channel: clip(channel, 160),
     thumbnail: thumbnail || '', url: url || '', embedUrl: embedUrl || '', duration: null,
-    published: null, views: null, playback: { embed: !!embedUrl, controls: provider === 'youtube' || provider === 'vimeo' || provider === 'pexels' || provider === 'pixabay' } }, extra || {});
+    published: null, views: null, playback: { embed: !!embedUrl, controls: provider === 'youtube' || provider === 'vimeo' || provider === 'pixabay' } }, extra || {});
 }
 async function youtube(q, page, ctx) {
   const tool = require('./find_videos');
@@ -39,33 +39,11 @@ async function vimeo(q, page, ctx) {
   const j = await request(u, { headers: { Authorization: 'Bearer ' + E.VIMEO_ACCESS_TOKEN, Accept: 'application/vnd.vimeo.*+json;version=3.4' } }, ctx);
   return { videos: (j.data || []).map(v => video('vimeo', v.uri, v.name, v.user && v.user.name, v.pictures && v.pictures.sizes && v.pictures.sizes.slice(-1)[0] && v.pictures.sizes.slice(-1)[0].link, v.link, v.embed && v.embed.html ? 'https://player.vimeo.com/video/' + String(v.uri).split('/').pop() : '', { duration: v.duration || null, published: v.created_time || null, views: v.stats && v.stats.plays || null, playback: { embed: !!(v.embed && v.embed.html), controls: true, seek: true, speed: true, fullscreen: true, pip: true } })), nextPageToken: j.paging && j.paging.next ? String((Number(page) || 1) + 1) : null };
 }
-async function pexels(q, page, ctx) {
-  if (!E.PEXELS_API_KEY) throw new Error('not_configured');
-  const u = new URL('https://api.pexels.com/videos/search'); u.searchParams.set('query', q); u.searchParams.set('per_page', '20'); u.searchParams.set('page', String(Math.max(1, Number(page) || 1)));
-  const j = await request(u, { headers: { Authorization: E.PEXELS_API_KEY } }, ctx);
-  return { videos: (j.videos || []).map(v => { const f = (v.video_files || []).filter(x => x.file_type === 'video/mp4').sort((a,b)=>(b.width||0)-(a.width||0))[0]; return video('pexels', v.id, v.user && v.user.name ? 'Video by ' + v.user.name : 'Pexels video', v.user && v.user.name, v.image, v.url, f && f.link || '', { duration: v.duration, playback: { embed: !!f, controls: !!f, seek: !!f, speed: !!f, fullscreen: true, pip: !!f } }); }), nextPageToken: j.next_page ? String((Number(page) || 1) + 1) : null };
-}
 async function pixabay(q, page, ctx) {
   if (!E.PIXABAY_API_KEY) throw new Error('not_configured');
   const u = new URL('https://pixabay.com/api/videos/'); u.searchParams.set('key', E.PIXABAY_API_KEY); u.searchParams.set('q', q); u.searchParams.set('per_page', '20'); u.searchParams.set('page', String(Math.max(1, Number(page) || 1)));
   const j = await request(u, {}, ctx);
   return { videos: (j.hits || []).map(v => { const f = v.videos && (v.videos.large || v.videos.medium || v.videos.small); return video('pixabay', v.id, 'Pixabay video', v.user, v.picture, 'https://pixabay.com/videos/id-' + v.id + '/', f && f.url || '', { duration: v.duration, views: v.views, playback: { embed: !!f, controls: !!f, seek: !!f, speed: !!f, fullscreen: true, pip: !!f } }); }), nextPageToken: (Number(page) || 1) * 20 < (j.totalHits || 0) ? String((Number(page) || 1) + 1) : null };
-}
-async function dailymotionToken(ctx) {
-  const id = E.DAILYMOTION_API_KEY, secret = E.DAILYMOTION_API_SECRET;
-  if (!id || !secret) throw new Error('not_configured');
-  const key = 'dm-token'; const hit = HEALTH.get(key); if (hit && hit.expires > Date.now()) return hit.value;
-  const body = new URLSearchParams({ grant_type: 'client_credentials', client_id: id, client_secret: secret, scope: 'read' });
-  const j = await request('https://oauth2.dailymotion.com/v2/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body }, ctx);
-  if (!j.access_token) throw new Error('Dailymotion authentication failed');
-  HEALTH.set(key, { value: j.access_token, expires: Date.now() + Math.max(60, Number(j.expires_in) || 1800) * 800 });
-  return j.access_token;
-}
-async function dailymotion(q, page, ctx) {
-  const token = await dailymotionToken(ctx);
-  const u = new URL('https://api.dailymotion.com/videos'); u.searchParams.set('search', q); u.searchParams.set('limit', '20'); u.searchParams.set('fields', 'id,title,owner.screenname,thumbnail_720_url,url,duration,views_total,created_time'); u.searchParams.set('page', String(Math.max(1, Number(page) || 1)));
-  const j = await request(u, { headers: { Authorization: 'Bearer ' + token } }, ctx);
-  return { videos: (j.list || []).map(v => video('dailymotion', v.id, v.title, v['owner.screenname'], v.thumbnail_720_url, v.url, 'https://www.dailymotion.com/embed/video/' + enc(v.id), { duration: v.duration, views: v.views_total, published: v.created_time ? new Date(v.created_time * 1000).toISOString() : null, playback: { embed: true, controls: true, seek: true, speed: false, fullscreen: true, pip: false } })), nextPageToken: j.has_more ? String((Number(page) || 1) + 1) : null };
 }
 async function internetArchive(q, page, ctx) {
   const p = Math.max(1, Number(page) || 1), u = new URL('https://archive.org/advancedsearch.php');
@@ -164,7 +142,6 @@ async function peertube(q, page, ctx) {
 const PROVIDERS = {
   youtube: { ready: () => !!E.YOUTUBE_API_KEY, search: youtube },
   vimeo: { ready: () => !!E.VIMEO_ACCESS_TOKEN, search: vimeo },
-  pexels: { ready: () => !!E.PEXELS_API_KEY, search: pexels },
   pixabay: { ready: () => !!E.PIXABAY_API_KEY, search: pixabay },
   internet_archive: { ready: () => true, search: internetArchive },
   peertube: { ready: () => true, search: peertube }
