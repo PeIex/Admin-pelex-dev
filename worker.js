@@ -434,33 +434,42 @@ export default {
     // this endpoint reports configuration and migration status separately.
     if ((healthPath === '/health' || healthPath === '/') && request.method === 'GET') {
       const providerDefs = [
-        ['openrouter', 'OPENROUTER_API_KEY', ['OPENROUTER_MODELS', 'OPENROUTER_CODE_MODELS', 'OPENROUTER_VISION_MODELS']],
-        ['groq', 'GROQ_API_KEY', ['GROQ_MODEL', 'GROQ_MODELS', 'GROQ_VISION_MODEL']],
-        ['gemini', 'GEMINI_API_KEY', ['GEMINI_MODEL', 'GEMINI_MODELS']],
-        ['anthropic', 'ANTHROPIC_API_KEY', ['ANTHROPIC_BASE', 'ANTHROPIC_VERSION']],
-        ['nvidia', 'NVIDIA_API_KEY', ['NVIDIA_BASE', 'NVIDIA_MODELS']],
-        ['sambanova', 'SAMBANOVA_API_KEY', ['SAMBANOVA_MODEL', 'SAMBANOVA_MODELS']],
-        ['cloudflare_ai', 'CF_API_TOKEN', ['CF_ACCOUNT_ID', 'CF_MODEL', 'CF_MODELS']]
+        { id:'openrouter', key:'OPENROUTER_API_KEY', modelKeys:['OPENROUTER_MODELS','OPENROUTER_CODE_MODELS','OPENROUTER_VISION_MODELS'], defaults:['openrouter/free'] },
+        { id:'groq', key:'GROQ_API_KEY', modelKeys:['GROQ_MODELS','GROQ_MODEL','GROQ_VISION_MODEL'], defaults:['openai/gpt-oss-120b','openai/gpt-oss-20b'] },
+        { id:'gemini', key:'GEMINI_API_KEY', modelKeys:['GEMINI_MODELS','GEMINI_MODEL'], defaults:['gemini-3.8-flash','gemini-3.5-flash-lite','gemini-3.1-flash-lite'] },
+        { id:'anthropic', key:'ANTHROPIC_API_KEY', modelKeys:['ANTHROPIC_MODEL'], defaults:['claude-haiku-5-5'] },
+        { id:'nvidia', key:'NVIDIA_API_KEY', modelKeys:['NVIDIA_MODELS'], defaults:['nvidia/nemotron-3.5-lightning-30b-a3b','nvidia/nemotron-3.5-super-vl-120b-a12b'] },
+        { id:'sambanova', key:'SAMBANOVA_API_KEY', modelKeys:['SAMBANOVA_MODELS','SAMBANOVA_MODEL'], defaults:['Meta-Llama-3.3-70B-Instruct'] },
+        { id:'cloudflare_ai', key:'CF_API_TOKEN', modelKeys:['CF_MODELS','CF_MODEL'], requiresAccount:true, defaults:['@cf/meta/llama-3.3-70b-instruct-fp8-fast','@cf/qwen/qwen2.5-coder-32b-instruct','@cf/deepseek-ai/deepseek-r1-distill-qwen-32b'] }
       ];
-      const providers = Object.fromEntries(providerDefs.map(([id, key, modelKeys]) => [id, {
-        configured: !!env[key] && (id !== 'cloudflare_ai' || !!env.CF_ACCOUNT_ID),
-        credential: !!env[key],
-        models: modelKeys.filter(k => !!env[k]).flatMap(k => String(env[k]).split(',').map(v => v.trim()).filter(Boolean))
-      }]));
+      const providers = Object.fromEntries(providerDefs.map(def => {
+        const credential=!!env[def.key], configured=credential&&(!def.requiresAccount||!!env.CF_ACCOUNT_ID);
+        const explicit=def.modelKeys.flatMap(k=>String(env[k]||'').split(',').map(v=>v.trim()).filter(Boolean));
+        return [def.id,{
+          configured,
+          credential,
+          models: configured ? (explicit.length? [...new Set(explicit)] : def.defaults) : []
+        }];
+      }));
+      const hasSupabaseUrl=!!env.SUPABASE_URL;
+      const hasSupabaseServiceKey=!!(env.SUPABASE_SERVICE_KEY||env.SUPABASE_SERVICE_ROLE_KEY);
+      const hasSupabaseAnonKey=!!env.SUPABASE_ANON_KEY;
       const integrations = {
-        supabase: !!(env.SUPABASE_URL && (env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE_ROLE_KEY)),
-        supabase_anon: !!env.SUPABASE_ANON_KEY,
+        supabase: hasSupabaseUrl&&hasSupabaseServiceKey,
+        supabase_url: hasSupabaseUrl,
+        supabase_service_role: hasSupabaseServiceKey,
+        supabase_anon: hasSupabaseAnonKey,
         turnstile: !!env.TURNSTILE_SECRET_KEY,
-        signing: !!(env.SIGNING_SECRET || env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE_ROLE_KEY),
+        signing: !!(env.SIGNING_SECRET||hasSupabaseServiceKey),
         edge_secret: !!env.EDGE_SECRET,
         serper_search: !!env.SERPER_API_KEY,
         lockally_email: !!env.LOCKALLY_API_KEY,
         paystack: !!env.PAYSTACK_SECRET_KEY,
         flutterwave: !!env.FLW_SECRET_HASH,
-        media_storage: !!(env.SUPABASE_URL && (env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE_ROLE_KEY))
+        media_storage: hasSupabaseUrl&&hasSupabaseServiceKey
       };
       const agents = [
-        { id: 'general', label: 'General Agent', implemented_in_backend: true, migration: 'not_migrated_to_worker' },
+        { id: 'general', label: 'General Agent', implemented_in_backend: true, migration: 'native_basic_chat' },
         { id: 'business', label: 'Business Agent', implemented_in_backend: false, migration: 'not_migrated_to_worker' },
         { id: 'pitch', label: 'Pitch Agent', implemented_in_backend: false, migration: 'not_migrated_to_worker' },
         { id: 'mailbot', label: 'Mailbot Agent', implemented_in_backend: false, migration: 'not_migrated_to_worker' }
@@ -470,12 +479,11 @@ export default {
       const toolInventory = [...builtinTools, ...extraTools].map(name => ({
         name, implemented_in_backend: true, migration: 'not_migrated_to_worker'
       }));
-      const modelEnvKeys = providerDefs.flatMap(([, , keys]) => keys);
-      const configuredModels = [...new Set(modelEnvKeys.flatMap(k => String(env[k] || '').split(',').map(v => v.trim()).filter(Boolean)))];
+      const configuredModels = [...new Set(Object.values(providers).flatMap(p => p.models))];
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-health-route-v2',
+        worker_build: 'pelex-edge-shield-health-route-v3',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
@@ -483,7 +491,7 @@ export default {
         agents,
         tools: { count: toolInventory.length, inventory: toolInventory },
         security: { guest_chat_captcha_required: false, signup_signin_captcha: 'frontend_flow_not_yet_migrated', rate_limits: 'backend policy must be ported and verified' },
-        migration: { health: 'native_worker', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_conversation_memory', agents: 'general_only_business_pitch_mailbot_pending', tools: 'pending', voice: 'pending', media: 'pending', payments: 'pending', email: 'pending' }
+        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_basic_business_pitch_mailbot_pending', tools: 'pending', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
       });
     }
 
