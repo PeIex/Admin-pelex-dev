@@ -9,7 +9,8 @@
 //   PAYSTACK_SECRET_KEY        Secret  Paystack secret key (verifies x-paystack-signature)
 //   FLW_SECRET_HASH            Secret  Flutterwave secret hash (verif-hash header)
 //   SUPABASE_URL               Text    https://<project>.supabase.co
-//   SUPABASE_SERVICE_ROLE_KEY  Secret  Supabase service role key (writes payments to the ledger)
+//   SUPABASE_ANON_KEY          Secret  Supabase anon/publishable key (validates user sessions)
+//   SUPABASE_SERVICE_ROLE_KEY  Secret  Supabase service role/secret key (server-side access)
 //
 // Render must also set MEDIA_PUBLIC_URL to this Worker's public base URL.
 
@@ -41,7 +42,7 @@ function base64url(bytes) {
 }
 async function guestSigningSecret(env) {
   if (env.SIGNING_SECRET) return String(env.SIGNING_SECRET);
-  const serviceKey = env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
   if (serviceKey) {
     const digest = await crypto.subtle.digest('SHA-256', enc.encode('pelex-media-signing:' + serviceKey));
     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -174,7 +175,7 @@ async function identifyChatUser(request,env) {
   const m=/^Bearer\s+(\S+)$/i.exec(request.headers.get('Authorization')||'');if(!m)return null;
   if(m[1].startsWith('g1.'))return validGuestToken(m[1],env);
   const url=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
-  const anon=env.SUPABASE_ANON_KEY||env.SUPABASE_SERVICE_KEY||env.SUPABASE_SERVICE_ROLE_KEY;
+  const anon=env.SUPABASE_ANON_KEY||'';
   if(!url||!anon||!m[1].startsWith('eyJ'))return null;
   try {
     const r=await fetch(url+'/auth/v1/user',{headers:{apikey:anon,Authorization:'Bearer '+m[1]},signal:AbortSignal.timeout(7000)});
@@ -183,7 +184,7 @@ async function identifyChatUser(request,env) {
 }
 function chatSupabase(env) {
   const url=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
-  const key=env.SUPABASE_SERVICE_KEY||env.SUPABASE_SERVICE_ROLE_KEY||'';
+  const key=env.SUPABASE_SERVICE_ROLE_KEY||'';
   return url&&key?{url,key}:null;
 }
 async function readChatMemory(env,who,sid) {
@@ -452,7 +453,7 @@ export default {
         }];
       }));
       const hasSupabaseUrl=!!env.SUPABASE_URL;
-      const hasSupabaseServiceKey=!!(env.SUPABASE_SERVICE_KEY||env.SUPABASE_SERVICE_ROLE_KEY);
+      const hasSupabaseServiceKey=!!env.SUPABASE_SERVICE_ROLE_KEY;
       const hasSupabaseAnonKey=!!env.SUPABASE_ANON_KEY;
       const integrations = {
         supabase: hasSupabaseUrl&&hasSupabaseServiceKey,
