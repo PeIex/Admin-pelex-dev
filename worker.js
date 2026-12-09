@@ -318,9 +318,9 @@ async function requestChatModel(env,messages,task) {
   }
   throw last||new Error('Every configured model failed.');
 }
-function sseResponse(output,steps) {
+function sseResponse(output,steps,cors={}) {
   const body='event: text\ndata: '+JSON.stringify({output})+'\n\nevent: done\ndata: '+JSON.stringify({steps})+'\n\n';
-  return new Response(body,{status:200,headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'}});
+  return new Response(body,{status:200,headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no',...cors}});
 }
 async function handleNativeChat(request,env,reply,stream) {
   const ip=request.headers.get('CF-Connecting-IP')||'unknown';
@@ -341,7 +341,7 @@ async function handleNativeChat(request,env,reply,stream) {
   if(agent!=='general'&&agent!=='personal'){
     const labels={business:'Business Agent',pitch:'Pitch Agent',gmail:'Mailbot Agent',mailbot:'Mailbot Agent'};
     const message='The '+(labels[agent]||'selected agent')+' is being connected to the Cloudflare platform. The General Agent is available in the main chat.';
-    return stream?sseResponse(message,[]):reply(200,{output:message,steps:[],agent,status:'not_connected'});
+    return stream?sseResponse(message,[],{ 'Access-Control-Allow-Origin': request.headers.get('Origin') || '', 'Vary':'Origin', 'Access-Control-Allow-Methods':'GET, POST, OPTIONS', 'Access-Control-Allow-Headers':'Content-Type, Authorization' }):reply(200,{output:message,steps:[],agent,status:'not_connected'});
   }
   const clientHistory=safeChatHistory(metadata.history,text);
   delete metadata.history;delete metadata.accessToken;delete metadata.userId;delete metadata.images;
@@ -359,7 +359,7 @@ async function handleNativeChat(request,env,reply,stream) {
       try { await saveChatMemory(env,who,sid,text,output); }
       catch(_) { return reply(503,{error:'Your reply was generated, but it could not be saved to your conversation memory. Please try again.'}); }
     }
-    return stream?sseResponse(output,[]):reply(200,{output,steps:[]});
+    return stream?sseResponse(output,[],{ 'Access-Control-Allow-Origin': request.headers.get('Origin') || '', 'Vary':'Origin', 'Access-Control-Allow-Methods':'GET, POST, OPTIONS', 'Access-Control-Allow-Headers':'Content-Type, Authorization' }):reply(200,{output,steps:[]});
   }catch(_){return reply(502,{error:'The agent could not reply right now. Please try again shortly.'});}
 }
 
