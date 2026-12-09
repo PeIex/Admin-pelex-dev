@@ -38,7 +38,7 @@ function rateAllowed(key, limit, windowMs) {
 function base64url(bytes) {
   let binary = '';
   for (const b of new Uint8Array(bytes)) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/=/g, '').replace(/\\+/g, '-').replace(/\\//g, '_');
+  return btoa(binary).replace(/=/g, '').replaceAll('+', '-').replaceAll('/', '_');
 }
 async function guestSigningSecret(env) {
   if (env.SIGNING_SECRET) return String(env.SIGNING_SECRET);
@@ -484,7 +484,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-health-route-v3',
+        worker_build: 'pelex-edge-shield-health-route-v4',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
