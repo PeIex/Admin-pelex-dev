@@ -1002,7 +1002,9 @@ export default {
     const allowed = String(env.ALLOWED_ORIGINS || 'https://pelex.tech,https://www.pelex.tech')
       .split(',').map(s => s.trim()).filter(Boolean);
     const origin = request.headers.get('Origin') || '';
-    const okOrigin = allowed.includes(origin);
+    const originUrl = (() => { try { return new URL(origin); } catch (_) { return null; } })();
+    const previewOrigin = !!originUrl && originUrl.protocol === 'https:' && (originUrl.hostname === 'test.pelex.tech' || (originUrl.hostname.endsWith('.pelex-dev.pages.dev') && originUrl.hostname.length > '.pelex-dev.pages.dev'.length));
+    const okOrigin = allowed.includes(origin) || previewOrigin;
     const originHost = env.ORIGIN_URL ? String(env.ORIGIN_URL).replace(/^https?:\/\//, '').replace(/\/+$/, '') : '';
 
     // Echo the headers the browser asks for, so a preflight never fails on a header list.
