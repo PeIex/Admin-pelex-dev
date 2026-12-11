@@ -933,7 +933,7 @@ async function workerVoiceTranscribe(request,env,reply){
  if(!who)return reply(401,{error:'Please sign in, or confirm you are human, to use voice transcription.',code:'auth'});
  if(!chatLimit('voice:'+who.id,12,60000))return reply(429,{error:'Too many voice requests. Please wait a moment.'});
  let body;try{body=await request.json()}catch(_){return reply(400,{error:'Invalid voice request.'})}
- const b64=String(body.audio||'').replace(/^data:audio\\/[^;]+;base64,/i,'');
+ const b64=String(body.audio||'').replace(/^data:audio\/[^;]+;base64,/i,'');
  if(!b64||b64.length>8*1024*1024)return reply(413,{error:'Audio is missing or exceeds the 6 MB limit.'});
  let binary;try{binary=atob(b64)}catch(_){return reply(400,{error:'Audio data is not valid base64.'})}
  const audio=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)audio[i]=binary.charCodeAt(i);
@@ -961,7 +961,7 @@ async function workerVoiceSpeak(request,env,cors={}){
   const audio=await env.AI.run('@cf/deepgram/aura-2-en',{text,speaker,encoding:'mp3'},{returnRawResponse:true});
   if(audio instanceof Response)return new Response(audio.body,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai',...cors}});
   const stream=audio&&audio.audio?audio.audio:audio;
-  if(stream instanceof ReadableStream)return new Response(stream,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
+  if(stream instanceof ReadableStream)return new Response(stream,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai',...cors}});
   const bytes=stream instanceof Uint8Array?stream:new Uint8Array(stream);
   return new Response(bytes,{status:200,headers:{'Content-Type':'audio/mpeg','Content-Length':String(bytes.byteLength),'Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai',...cors}});
  }catch(e){return new Response(JSON.stringify({error:'Cloudflare speech generation failed.',detail:String(e&&e.message||'').slice(0,180)}),{status:502,headers:jsonHeaders})}
