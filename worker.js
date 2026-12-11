@@ -196,7 +196,7 @@ async function validGuestToken(token,env) {
 async function identifyChatUser(request,env) {
   const m=/^Bearer\s+(\S+)$/i.exec(request.headers.get('Authorization')||'');if(!m)return null;
   if(m[1].startsWith('g1.'))return validGuestToken(m[1],env);
-  const url=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
+  const url=supabaseBase(env);
   const anon=supabaseAnonKey(env);
   if(!url||!anon||!m[1].startsWith('eyJ'))return null;
   try {
@@ -205,7 +205,7 @@ async function identifyChatUser(request,env) {
   }catch(_){return null;}
 }
 function chatSupabase(env) {
-  const url=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
+  const url=supabaseBase(env);
   const key=supabaseServiceKey(env);
   return url&&key?{url,key}:null;
 }
@@ -259,7 +259,7 @@ function safeChatHistory(value,currentText) {
 
 function workerValidUuid(value){return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value||''));}
 async function workerSbFetch(env,path,init={}){
- const base=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
+ const base=supabaseBase(env);
  const key=String(supabaseServiceKey(env));
  if(!base||!key)throw new Error('Business data connection is not configured on this Worker.');
  return fetch(base+path,{...init,headers:{apikey:key,Authorization:'Bearer '+key,...(init.headers||{})},signal:AbortSignal.timeout(12000)});
@@ -791,7 +791,7 @@ function workerCsv(a){const rows=workerCsvParse(String(a.csv||''));if(!rows.leng
 function workerB64(bytes){let bin='';const a=new Uint8Array(bytes);for(let i=0;i<a.length;i+=0x8000)bin+=String.fromCharCode(...a.subarray(i,i+0x8000));return btoa(bin);}
 
 async function workerSaveFile(env,{name,mime,bytes,folder}){
- const base=String(env.SUPABASE_URL||'').replace(/\/+$/,''),key=String(supabaseServiceKey(env)),bucket=String(env.MEDIA_BUCKET||'pelex-media');
+ const base=supabaseBase(env),key=supabaseServiceKey(env),bucket=String(env.MEDIA_BUCKET||'pelex-media');
  if(!base||!key)throw workerToolError('File storage is not configured on the Worker.');
  if(!(bytes instanceof Uint8Array)||!bytes.length)throw workerToolError('The file is empty.');
  if(bytes.length>8*1024*1024)throw workerToolError('The file exceeds the 8 MB limit.');
@@ -817,7 +817,7 @@ async function workerMediaDownload(request,env){
  const hkey=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  const expected=hex(await crypto.subtle.sign('HMAC',hkey,enc.encode(path+'|'+name+'|'+expires)));
  if(!/^[a-f0-9]{64}$/i.test(sig)||!sameText(expected,sig))return new Response('Invalid download link',{status:403});
- const base=String(env.SUPABASE_URL||'').replace(/\/+$/,''),key=String(supabaseServiceKey(env)),bucket=String(env.MEDIA_BUCKET||'pelex-media');
+ const base=supabaseBase(env),key=supabaseServiceKey(env),bucket=String(env.MEDIA_BUCKET||'pelex-media');
  if(!base||!key)return new Response('File storage unavailable',{status:503});
  const file=await fetch(base+'/storage/v1/object/'+encodeURIComponent(bucket)+'/'+path.split('/').map(encodeURIComponent).join('/'),{headers:{apikey:key,Authorization:'Bearer '+key},signal:AbortSignal.timeout(25000)});
  if(!file.ok)return new Response('The saved file could not be retrieved.',{status:file.status===404?404:502});
