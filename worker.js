@@ -403,78 +403,105 @@ async function handleNativeChat(request,env,reply,stream) {
 
 
 // ---- Native Worker tool execution. These tools run here; no Render forwarding.
-const WORKER_NATIVE_TOOLS = new Set(['base64_text','convert_units','json_tool','public_holidays']);
-function workerToolError(message) { const e = new Error(message); e.publicMessage = message; return e; }
-function workerToolBase64(args) {
-  const action = String(args.action || '');
-  const value = String(args.text ?? '');
-  if (!['encode','decode'].includes(action)) throw workerToolError('Choose encode or decode.');
-  if (!value || value.length > 20000) throw workerToolError('Give me text up to 20,000 characters.');
-  if (action === 'encode') {
-    const bytes = enc.encode(value); let binary = '';
-    for (let i=0;i<bytes.length;i+=0x8000) binary += String.fromCharCode(...bytes.subarray(i,i+0x8000));
-    return btoa(binary);
-  }
-  const compact = value.replace(/\\s+/g,'');
-  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) throw workerToolError('That is not valid base64.');
-  try {
-    const binary = atob(compact.replace(/-/g,'+').replace(/_/g,'/'));
-    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
-    return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  } catch (_) { throw workerToolError('That base64 is invalid or does not contain plain UTF-8 text.'); }
-}
-const WORKER_UNITS = {
-  length:{m:1,km:1000,cm:.01,mm:.001,mi:1609.344,yd:.9144,ft:.3048,in:.0254},
-  mass:{kg:1,g:.001,mg:.000001,lb:.45359237,oz:.028349523125,t:1000},
-  volume:{l:1,ml:.001,gal:3.785411784,qt:.946352946,pt:.473176473,cup:.2365882365,floz:.0295735295625},
-  speed:{'m/s':1,'km/h':.2777777778,mph:.44704,kn:.5144444444},
-  data:{b:1,kb:1000,mb:1e6,gb:1e9,tb:1e12},
-  area:{m2:1,km2:1e6,ha:10000,acre:4046.8564224,ft2:.09290304}
+const WORKER_NATIVE_TOOLS = new Set([
+  'read_website','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search',
+  'base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','project_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'
+]);
+function workerToolError(message, code) { const e = new Error(message); e.publicMessage = message; e.code = code || 'tool_error'; return e; }
+const workerJson = async (url, options={}) => {
+  const response = await fetch(url, {...options, signal: AbortSignal.timeout(15000)});
+  if (!response.ok) throw workerToolError('The connected information service returned HTTP '+response.status+'.');
+  return response.json();
 };
-const WORKER_UNIT_ALIASES = {meter:'m',meters:'m',metre:'m',kilometer:'km',kilometers:'km',mile:'mi',miles:'mi',foot:'ft',feet:'ft',inch:'in',inches:'in',kilogram:'kg',kilograms:'kg',gram:'g',grams:'g',pound:'lb',pounds:'lb',lbs:'lb',ounce:'oz',ounces:'oz',liter:'l',liters:'l',litre:'l',litres:'l',gallon:'gal',gallons:'gal',kph:'km/h',kmh:'km/h',mps:'m/s',knot:'kn',knots:'kn',hectare:'ha',acres:'acre',c:'c',celsius:'c',f:'f',fahrenheit:'f',kelvin:'k'};
-function workerConvertUnits(args) {
-  const value=Number(args.value), norm=u=>{u=String(u||'').trim().toLowerCase().replace(/²/g,'2').replace('°','');return WORKER_UNIT_ALIASES[u]||u;};
-  const from=norm(args.from),to=norm(args.to);
-  if(!Number.isFinite(value))throw workerToolError('The value must be a number.');
-  let result;
-  if(['c','f','k'].includes(from)&&['c','f','k'].includes(to)){
-    const c=from==='c'?value:from==='f'?(value-32)*5/9:value-273.15;
-    result=to==='c'?c:to==='f'?c*9/5+32:c+273.15;
-    return value+' °'+from.toUpperCase()+' = '+(Math.round(result*1e6)/1e6)+' °'+to.toUpperCase();
-  }
-  for(const kind of Object.keys(WORKER_UNITS))if(WORKER_UNITS[kind][from]&&WORKER_UNITS[kind][to]){
-    result=value*WORKER_UNITS[kind][from]/WORKER_UNITS[kind][to];
-    return value+' '+from+' = '+(Math.round(result*1e6)/1e6)+' '+to;
-  }
-  throw workerToolError('I cannot convert between "'+String(args.from||'').slice(0,20)+'" and "'+String(args.to||'').slice(0,20)+'".');
+const workerText = async (url, options={}) => {
+  const response = await fetch(url, {...options, signal: AbortSignal.timeout(15000), redirect:'manual'});
+  if (!response.ok) throw workerToolError('The requested page could not be retrieved (HTTP '+response.status+').');
+  const type=response.headers.get('content-type')||'';
+  if (!/text\/(html|plain)|application\/(json|xml|xhtml\+xml)/i.test(type)) throw workerToolError('That URL did not return a readable text page.');
+  return {text:await response.text(),type};
+};
+function workerToolBase64(args) {
+  const action=String(args.action||''), value=String(args.text??'');
+  if(!['encode','decode'].includes(action))throw workerToolError('Choose encode or decode.');
+  if(!value||value.length>20000)throw workerToolError('Give me text up to 20,000 characters.');
+  if(action==='encode'){const bytes=enc.encode(value);let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(binary);}
+  const compact=value.replace(/\s+/g,'');
+  if(!/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact))throw workerToolError('That is not valid base64.');
+  try{const binary=atob(compact.replace(/-/g,'+').replace(/_/g,'/'));return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(binary,c=>c.charCodeAt(0)));}catch(_){throw workerToolError('That base64 is invalid or does not contain plain UTF-8 text.');}
 }
-function workerJsonTool(args) {
-  if(typeof args.json!=='string')throw workerToolError('Please provide JSON text.');
-  let parsed;try{parsed=JSON.parse(args.json);}catch(e){return {valid:false,error:String(e.message||'Invalid JSON'),message:'The supplied text is not valid JSON.'};}
-  if(args.action==='pretty')return {valid:true,result:JSON.stringify(parsed,null,2)};
-  if(args.action==='compact')return {valid:true,result:JSON.stringify(parsed)};
-  if(args.action==='validate')return {valid:true,message:'The JSON is valid.'};
-  throw workerToolError('Choose validate, pretty or compact.');
+const WORKER_UNITS={
+ length:{m:1,km:1000,cm:.01,mm:.001,mi:1609.344,yd:.9144,ft:.3048,in:.0254},
+ mass:{kg:1,g:.001,mg:.000001,lb:.45359237,oz:.028349523125,t:1000},
+ volume:{l:1,ml:.001,gal:3.785411784,qt:.946352946,pt:.473176473,cup:.2365882365,floz:.0295735295625},
+ speed:{'m/s':1,'km/h':.2777777778,mph:.44704,kn:.5144444444},
+ data:{b:1,kb:1000,mb:1e6,gb:1e9,tb:1e12},area:{m2:1,km2:1e6,ha:10000,acre:4046.8564224,ft2:.09290304}
+};
+const WORKER_UNIT_ALIASES={meter:'m',meters:'m',metre:'m',kilometer:'km',kilometers:'km',mile:'mi',miles:'mi',foot:'ft',feet:'ft',inch:'in',inches:'in',kilogram:'kg',kilograms:'kg',gram:'g',grams:'g',pound:'lb',pounds:'lb',lbs:'lb',ounce:'oz',ounces:'oz',liter:'l',liters:'l',litre:'l',litres:'l',gallon:'gal',gallons:'gal',kph:'km/h',kmh:'km/h',mps:'m/s',knot:'kn',knots:'kn',hectare:'ha',acres:'acre',c:'c',celsius:'c',f:'f',fahrenheit:'f',kelvin:'k'};
+function workerConvertUnits(a){
+ const value=Number(a.value),norm=u=>{u=String(u||'').trim().toLowerCase().replace(/²/g,'2').replace('°','');return WORKER_UNIT_ALIASES[u]||u;},from=norm(a.from),to=norm(a.to);
+ if(!Number.isFinite(value))throw workerToolError('The value must be a number.');
+ if(['c','f','k'].includes(from)&&['c','f','k'].includes(to)){const c=from==='c'?value:from==='f'?(value-32)*5/9:value-273.15;const r=to==='c'?c:to==='f'?c*9/5+32:c+273.15;return value+' °'+from.toUpperCase()+' = '+(Math.round(r*1e6)/1e6)+' °'+to.toUpperCase();}
+ for(const group of Object.values(WORKER_UNITS))if(group[from]&&group[to])return value+' '+from+' = '+(Math.round(value*group[from]/group[to]*1e6)/1e6)+' '+to;
+ throw workerToolError('I cannot convert between "'+String(a.from||'').slice(0,20)+'" and "'+String(a.to||'').slice(0,20)+'".');
 }
-async function workerPublicHolidays(args) {
-  const country=String(args.country_code||'').toUpperCase();
-  if(!/^[A-Z]{2}$/.test(country))throw workerToolError('Use a two-letter country code, for example NG.');
-  const year=Number(args.year)||new Date().getUTCFullYear();
-  if(!Number.isInteger(year)||year<1975||year>2075)throw workerToolError('That year is out of range.');
-  const response=await fetch('https://date.nager.at/api/v3/PublicHolidays/'+year+'/'+country,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(12000)});
-  if(!response.ok)throw workerToolError(response.status===404?'No public-holiday data was found for that country and year.':'The public-holiday service is temporarily unavailable.');
-  const rows=await response.json();
-  if(!Array.isArray(rows)||!rows.length)throw workerToolError('No holidays were found.');
-  return rows.map(h=>({date:h.date,name:h.name,localName:h.localName,countryCode:h.countryCode,global:h.global,types:h.types}));
+function workerJsonTool(a){if(typeof a.json!=='string')throw workerToolError('Please provide JSON text.');let p;try{p=JSON.parse(a.json);}catch(e){return{valid:false,error:e.message,message:'The supplied text is not valid JSON.'};}if(a.action==='pretty')return{valid:true,result:JSON.stringify(p,null,2)};if(a.action==='compact')return{valid:true,result:JSON.stringify(p)};if(a.action==='validate')return{valid:true,message:'The JSON is valid.'};throw workerToolError('Choose validate, pretty or compact.');}
+async function workerPublicHolidays(a){const cc=String(a.country_code||'').toUpperCase();if(!/^[A-Z]{2}$/.test(cc))throw workerToolError('Use a two-letter country code such as NG.');const y=Number(a.year)||new Date().getUTCFullYear();if(!Number.isInteger(y)||y<1975||y>2075)throw workerToolError('That year is out of range.');const rows=await workerJson('https://date.nager.at/api/v3/PublicHolidays/'+y+'/'+cc,{headers:{Accept:'application/json'}});if(!Array.isArray(rows)||!rows.length)throw workerToolError('No holidays were found.');return rows.map(h=>({date:h.date,name:h.name,localName:h.localName,global:h.global,types:h.types}));}
+function workerCalc(expression){
+ const s=String(expression||'').replace(/\s+/g,'');if(!s||s.length>200)throw workerToolError('Enter a calculation up to 200 characters.');
+ const tokens=s.match(/(?:\d+(?:\.\d*)?|\.\d+)|(?:[()+\-*/%^])/g)||[];if(tokens.join('')!==s)throw workerToolError('The calculation contains unsupported characters.');
+ let i=0;const primary=()=>{const t=tokens[i++];if(t==='('){const v=add();if(tokens[i++]!==')')throw 0;return v;}if(t==='+')return primary();if(t==='-')return -primary();if(t===undefined||!/^(\d+(\.\d*)?|\.\d+)$/.test(t))throw 0;return Number(t);};
+ const power=()=>{let v=primary();if(tokens[i]==='^'){i++;v=Math.pow(v,power());}return v;};
+ const mul=()=>{let v=power();while(['*','/','%'].includes(tokens[i])){const op=tokens[i++],r=power();v=op==='*'?v*r:op==='/'?v/r:v%r;}return v;};
+ const add=()=>{let v=mul();while(tokens[i]==='+'||tokens[i]==='-'){const op=tokens[i++],r=mul();v=op==='+'?v+r:v-r;}return v;};
+ try{const value=add();if(i!==tokens.length||!Number.isFinite(value))throw 0;return{expression:s,result:value};}catch(_){throw workerToolError('I could not safely evaluate that arithmetic expression. Use numbers, parentheses and + - * / % ^.');}
 }
-async function executeWorkerTool(name,args) {
-  if(!WORKER_NATIVE_TOOLS.has(name))throw workerToolError('This tool has not yet been migrated to the Cloudflare Worker.');
-  if(name==='base64_text')return workerToolBase64(args||{});
-  if(name==='convert_units')return workerConvertUnits(args||{});
-  if(name==='json_tool')return workerJsonTool(args||{});
-  if(name==='public_holidays')return await workerPublicHolidays(args||{});
-  throw workerToolError('Tool is not available.');
+function workerTime(a){const zone=String(a.timezone||a.zone||'UTC').trim();try{const now=new Date();return{timezone:zone,iso:now.toISOString(),local: new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'long'}).format(now)};}catch(_){throw workerToolError('That is not a recognised IANA time zone.');}}
+async function workerWeather(a){const place=String(a.location||a.place||'').trim();if(!place)throw workerToolError('Provide a city or location.');const g=await workerJson('https://geocoding-api.open-meteo.com/v1/search?name='+encodeURIComponent(place)+'&count=1&language=en&format=json');const loc=g.results&&g.results[0];if(!loc)throw workerToolError('I could not find that location.');const w=await workerJson('https://api.open-meteo.com/v1/forecast?latitude='+loc.latitude+'&longitude='+loc.longitude+'&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=5');return{location:[loc.name,loc.admin1,loc.country].filter(Boolean).join(', '),timezone:w.timezone,current:w.current,daily:w.daily,source:'Open-Meteo'};}
+async function workerWiki(a){const q=String(a.query||a.topic||'').trim();if(!q)throw workerToolError('Provide a Wikipedia topic.');const j=await workerJson('https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch='+encodeURIComponent(q)+'&gsrlimit=1&prop=extracts|info&exintro=1&explaintext=1&inprop=url&format=json&origin=*');const pages=Object.values(j.query&&j.query.pages||{});if(!pages.length)throw workerToolError('No Wikipedia article was found.');const p=pages[0];return{title:p.title,summary:String(p.extract||'').slice(0,5000),url:p.fullurl||('https://en.wikipedia.org/?curid='+p.pageid)};}
+async function workerCurrency(a){const amount=Number(a.amount??a.value),from=String(a.from||a.base||'').toUpperCase(),to=String(a.to||a.target||'').toUpperCase();if(!Number.isFinite(amount)||! /^[A-Z]{3}$/.test(from)||! /^[A-Z]{3}$/.test(to))throw workerToolError('Provide an amount and three-letter currency codes.');const j=await workerJson('https://api.frankfurter.app/latest?amount='+amount+'&from='+from+'&to='+to);return{amount,from,to,result:j.rates&&j.rates[to],date:j.date,source:'Frankfurter'};}
+async function workerCrypto(a){const id=String(a.coin||a.id||'').toLowerCase().trim();if(!/^[a-z0-9-]{2,60}$/.test(id))throw workerToolError('Provide a CoinGecko coin ID, for example bitcoin.');const j=await workerJson('https://api.coingecko.com/api/v3/simple/price?ids='+encodeURIComponent(id)+'&vs_currencies=usd,ngn&include_24hr_change=true');if(!j[id])throw workerToolError('No current price was returned for that coin.');return{id,...j[id],source:'CoinGecko'};}
+async function workerDefine(a){const word=String(a.word||a.query||'').trim();if(!/^[\p{L}-]{1,60}$/u.test(word))throw workerToolError('Provide one word to define.');const j=await workerJson('https://api.dictionaryapi.dev/api/v2/entries/en/'+encodeURIComponent(word));return j.slice(0,2).map(x=>({word:x.word,phonetics:x.phonetics,meanings:(x.meanings||[]).slice(0,5).map(m=>({partOfSpeech:m.partOfSpeech,definitions:(m.definitions||[]).slice(0,4).map(d=>({definition:d.definition,example:d.example}))}))}));}
+async function workerCountry(a){const name=String(a.country||a.name||'').trim();if(!name)throw workerToolError('Provide a country name.');const j=await workerJson('https://restcountries.com/v3.1/name/'+encodeURIComponent(name)+'?fields=name,capital,region,subregion,population,area,currencies,languages,cca2,cca3,flags,timezones');return j.slice(0,3).map(c=>({name:c.name&&c.name.common,officialName:c.name&&c.name.official,capital:c.capital,region:c.region,subregion:c.subregion,population:c.population,area:c.area,currencies:c.currencies,languages:c.languages,code:c.cca2,flag:c.flags&&c.flags.png,timezones:c.timezones}));}
+async function workerReadWebsite(a){let u;try{u=new URL(String(a.url||''));}catch(_){throw workerToolError('Provide a valid HTTPS webpage URL.');}if(u.protocol!=='https:'||u.username||u.password||/^(localhost|.*\.localhost|.*\.local|127\.|10\.|192\.168\.|169\.254\.|0\.|::1|\[::1\])$/i.test(u.hostname))throw workerToolError('Only public HTTPS webpages can be read.');const r=await workerText(u.href,{headers:{Accept:'text/html,application/xhtml+xml,text/plain'}});let t=r.text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&quot;/gi,'"').replace(/\s+/g,' ').trim();return{url:u.href,title:(r.text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1]||'',text:t.slice(0,18000)};}
+async function workerSearch(env,a,mode){const q=String(a.query||a.q||a.interest||'').trim();if(!q)throw workerToolError('Provide a search query.');if(mode==='images'){if(!env.SERPER_API_KEY)throw workerToolError('Image search needs the existing Serper API key.');const j=await workerJson(env.SERPER_SEARCH_URL||'https://google.serper.dev/images',{method:'POST',headers:{'X-API-KEY':env.SERPER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({q,num:8,gl:String(env.SEARCH_COUNTRY||'ng').toLowerCase()})});return(j.images||[]).slice(0,8).map(x=>({title:x.title||'',imageUrl:x.imageUrl||'',sourceUrl:x.link||'',source:x.source||''}));}
+ if(mode==='videos'){if(!env.YOUTUBE_API_KEY)throw workerToolError('Video search is not configured: the Worker needs the existing YouTube API key.');const j=await workerJson('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=10&q='+encodeURIComponent(q)+'&key='+encodeURIComponent(env.YOUTUBE_API_KEY));return(j.items||[]).map(x=>({id:x.id.videoId,title:x.snippet.title,channel:x.snippet.channelTitle,published:x.snippet.publishedAt,thumbnail:x.snippet.thumbnails&&x.snippet.thumbnails.high&&x.snippet.thumbnails.high.url,url:'https://www.youtube.com/watch?v='+x.id.videoId,embedUrl:'https://www.youtube-nocookie.com/embed/'+x.id.videoId}));}
+ return await searchWeb(env,q);
 }
+function workerCsvParse(s){if(!s||!s.trim())return[];const rows=[];let row=[],cell='',quoted=false;for(let i=0;i<s.length;i++){const c=s[i];if(c==='"'&&quoted&&s[i+1]==='"'){cell+='"';i++;}else if(c==='"')quoted=!quoted;else if(c===','&&!quoted){row.push(cell);cell='';}else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&s[i+1]==='\n')i++;row.push(cell);if(row.some(x=>x!==''))rows.push(row);row=[];cell='';}else cell+=c;}row.push(cell);if(row.some(x=>x!==''))rows.push(row);if(!rows.length)return[];const headers=rows.shift().map((x,i)=>x.trim()||'column_'+(i+1));return rows.map(values=>Object.fromEntries(headers.map((h,i)=>[h,(values[i]||'').trim()])));}
+function workerCsvString(rows){if(!rows.length)return'';const heads=[...new Set(rows.flatMap(Object.keys))],encv=v=>{const s=String(v??'');return/[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};return[heads.map(encv).join(','),...rows.map(r=>heads.map(h=>encv(r[h])).join(','))].join('\r\n');}
+function workerCsv(a){const rows=workerCsvParse(String(a.csv||''));if(!rows.length)return{rows:[],rowCount:0,message:'No CSV data was provided.'};let result=rows;const col=String(a.column||'');if(a.action==='clean'||a.action==='deduplicate'){const seen=new Set();result=rows.map(r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,String(v).trim()]))).filter(r=>{const k=JSON.stringify(r);if(seen.has(k))return false;seen.add(k);return true;});}else if(a.action==='sort'||a.action==='filter'){if(!col||!(col in rows[0]))throw workerToolError('The requested CSV column does not exist.');if(a.action==='sort')result=[...rows].sort((x,y)=>(a.direction==='desc'?-1:1)*String(x[col]??'').localeCompare(String(y[col]??''),undefined,{numeric:true}));else result=rows.filter(r=>String(r[col]??'').toLowerCase().includes(String(a.value??'').toLowerCase()));}else if(a.action==='summary'){return{rowCount:rows.length,columns:Object.keys(rows[0]),missingByColumn:Object.fromEntries(Object.keys(rows[0]).map(k=>[k,rows.filter(r=>!String(r[k]??'').trim()).length])),duplicateRows:rows.length-new Set(rows.map(JSON.stringify)).size};}else if(a.action==='export')return{csv:workerCsvString(rows),rowCount:rows.length};else if(a.action!=='read')throw workerToolError('Choose read, clean, summary, sort, filter, deduplicate or export.');return{action:a.action,rows:result,rowCount:result.length,csv:workerCsvString(result)};}
+function workerB64(bytes){let bin='';const a=new Uint8Array(bytes);for(let i=0;i<a.length;i+=0x8000)bin+=String.fromCharCode(...a.subarray(i,i+0x8000));return btoa(bin);}
+function workerPdf(title,content){const clean=s=>String(s||'').replace(/[^\x20-\xFF]/g,'?').replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');const lines=(String(title||'')+'\n\n'+String(content||'')).split(/\r?\n/).flatMap(x=>{const out=[];let s=x;while(s.length>88){out.push(s.slice(0,88));s=s.slice(88);}out.push(s);return out;});const objs=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [4 0 R] /Count 1 >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];const stream=['BT','/F1 10 Tf','50 790 Td','13 TL',...lines.slice(0,52).flatMap(x=>['('+clean(x)+') Tj','T*']),'ET'].join('\n');objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>','<< /Length '+stream.length+' >>\nstream\n'+stream+'\nendstream');let pdf='%PDF-1.4\n';const offsets=[0];for(let i=0;i<objs.length;i++){offsets.push(pdf.length);pdf+=(i+1)+' 0 obj\n'+objs[i]+'\nendobj\n';}const x=pdf.length;pdf+='xref\n0 6\n0000000000 65535 f \n'+offsets.slice(1).map(v=>String(v).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+x+'\n%%EOF';return new TextEncoder().encode(pdf);}
+async function workerExecute(env,name,a){
+ if(name==='base64_text')return workerToolBase64(a);
+ if(name==='convert_units')return workerConvertUnits(a);
+ if(name==='json_tool')return workerJsonTool(a);
+ if(name==='public_holidays')return workerPublicHolidays(a);
+ if(name==='calculator')return workerCalc(a.expression||a.query);
+ if(name==='get_time')return workerTime(a);
+ if(name==='get_weather')return workerWeather(a);
+ if(name==='wikipedia')return workerWiki(a);
+ if(name==='convert_currency')return workerCurrency(a);
+ if(name==='crypto_price')return workerCrypto(a);
+ if(name==='define_word')return workerDefine(a);
+ if(name==='country_info')return workerCountry(a);
+ if(name==='read_website')return workerReadWebsite(a);
+ if(name==='web_search'||name==='tavily_search'||name==='serper_search')return workerSearch(env,a,'web');
+ if(name==='find_image')return workerSearch(env,a,'images');
+ if(name==='find_videos')return workerSearch(env,a,'videos');
+ if(name==='remote_jobs'){const q=String(a.query||a.role||'').trim();if(!q)throw workerToolError('Provide a job title or skill.');return workerSearch(env,{query:q+' remote jobs hiring'},'web');}
+ if(name==='csv_tool')return workerCsv(a);
+ if(name==='qr_code'){const d=String(a.data||'').trim();if(!d||d.length>500)throw workerToolError('Provide QR content up to 500 characters.');return{imageUrl:'https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=10&data='+encodeURIComponent(d),warning:'Do not encode passwords or confidential information.'};}
+ if(name==='create_file'||name==='document_tool'){const ext=name==='document_tool'?String(a.format||'txt').toLowerCase():String(a.filename||'notes.txt').split('.').pop().toLowerCase();const allowed={txt:'text/plain',md:'text/markdown',json:'application/json',csv:'text/csv',tsv:'text/tab-separated-values',html:'text/html',xml:'application/xml',yml:'text/yaml',log:'text/plain'};if(!allowed[ext])throw workerToolError('This Worker export currently supports text, Markdown, JSON, CSV, TSV, HTML, XML, YAML and log files.');const content=String(a.content??'');if(!content||content.length>1000000)throw workerToolError('Provide non-empty file content up to 1 MB.');if(ext==='json'){try{JSON.parse(content);}catch(_){throw workerToolError('The content is not valid JSON.');}}return{filename:name==='document_tool'?String(a.filename||'document')+'.'+ext:String(a.filename),mime:allowed[ext],encoding:'base64',content:workerB64(new TextEncoder().encode(content)),bytes:new TextEncoder().encode(content).length,delivery:'base64 payload; persistent file storage is not configured on this Worker.'};}
+ if(name==='document_generation'){const content=String(a.content||'').trim();if(!content||content.length>50000)throw workerToolError('Provide PDF content up to 50,000 characters.');const bytes=workerPdf(a.title,content);return{filename:String(a.filename||'pelex-document.pdf'),mime:'application/pdf',encoding:'base64',content:workerB64(bytes),bytes:bytes.length,delivery:'base64 payload; persistent file storage is not configured on this Worker.'};}
+ if(name==='chart_tool'){const labels=a.labels,values=a.values;if(!Array.isArray(labels)||!Array.isArray(values)||!labels.length||labels.length!==values.length||labels.length>40||values.some(v=>!Number.isFinite(Number(v))))throw workerToolError('Provide 1–40 matching labels and numeric values.');const svg='<svg xmlns="http://www.w3.org/2000/svg" width="900" height="500"><title>'+String(a.title||'Pelex chart').replace(/[<>&"]/g,'')+'</title><rect width="100%" height="100%" fill="white"/><text x="450" y="35" text-anchor="middle" font-size="22">'+String(a.title||'Chart').replace(/[<>&"]/g,'')+'</text>'+values.map((v,i)=>'<rect x="'+(70+i*800/values.length)+'" y="'+(420-Number(v))+'" width="'+Math.max(5,600/values.length)+'" height="'+Math.max(1,Number(v))+'" fill="#2563eb"/><text x="'+(75+i*800/values.length)+'" y="455" font-size="12">'+String(labels[i]).replace(/[<>&"]/g,'')+'</text>').join('')+'</svg>';return{mime:'image/svg+xml',encoding:'base64',content:workerB64(new TextEncoder().encode(svg)),delivery:'SVG payload; persistent file storage is not configured on this Worker.'};}
+ if(name==='read_document'){const content=String(a.text||a.content||'');const type=String(a.mime||a.type||'text/plain');if(!content)throw workerToolError('Provide extracted document text or a text-based file payload.');if(type.includes('pdf')||type.includes('officedocument'))throw workerToolError('PDF and Office OCR/parser libraries have not yet been ported to the Worker runtime. Text, CSV and JSON content can be processed.');return content.slice(0,50000);}
+ if(name==='satellite_view'){const q=String(a.location||a.query||'').trim();if(!q)throw workerToolError('Provide a location to view.');return{satelliteUrl:'https://www.google.com/maps/@?api=1&map_action=map&basemap=satellite&query='+encodeURIComponent(q),earthUrl:'https://earth.google.com/web/search/'+encodeURIComponent(q),note:'Opens a satellite map; this tool does not download imagery.'};}
+ if(name==='spotlight_catalog'){const action=String(a.action||'search');if(action==='providers')return{providers:[{id:'youtube',configured:!!env.YOUTUBE_API_KEY},{id:'vimeo',configured:!!env.VIMEO_ACCESS_TOKEN},{id:'pixabay',configured:!!env.PIXABAY_API_KEY},{id:'internet_archive',configured:true},{id:'peertube',configured:true}]};return workerSearch(env,{query:a.query||a.interest||''},'videos');}
+ if(name==='project_tool'){if(!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)throw workerToolError('Business project data requires both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the Worker.');throw workerToolError('The Business project schema and existing record operations must be ported against the live Supabase tables before this tool can write data. No records were changed.');}
+ throw workerToolError('This tool has no Worker implementation yet.');
+}
+async function executeWorkerTool(name,args,env){if(!WORKER_NATIVE_TOOLS.has(name))throw workerToolError('This tool has not yet been migrated to the Cloudflare Worker.','not_migrated');return await workerExecute(env,name,args||{});}
 
 const PATHS = ['/chat', '/chat/stream', '/auth/guest', '/voice/stt', '/tools/execute'];
 const GET_PATHS = ['/commands'];
@@ -590,7 +617,7 @@ export default {
       ];
       const builtinTools = ['read_website','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search'];
       const extraTools = ['base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','project_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'];
-      const workerMigratedTools = new Set(['base64_text','convert_units','json_tool','public_holidays']);
+      const workerMigratedTools = WORKER_NATIVE_TOOLS;
       const toolInventory = [...builtinTools, ...extraTools].map(name => ({
         name, implemented_in_backend: true, implemented_in_worker: workerMigratedTools.has(name), migration: workerMigratedTools.has(name) ? 'worker_native' : 'not_migrated_to_worker'
       }));
@@ -598,7 +625,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-health-route-v4',
+        worker_build: 'pelex-edge-shield-tools-v5',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
@@ -606,7 +633,7 @@ export default {
         agents,
         tools: { count: toolInventory.length, inventory: toolInventory },
         security: { guest_chat_captcha_required: false, signup_signin_captcha: 'frontend_flow_not_yet_migrated', rate_limits: 'backend policy must be ported and verified' },
-        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_basic_business_pitch_mailbot_pending', tools: 'pending', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
+        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_basic_business_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v1', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
       });
     }
 
@@ -624,7 +651,7 @@ export default {
       const tool = String(input.tool || '');
       if (!WORKER_NATIVE_TOOLS.has(tool)) return reply(501, { error: 'This tool is not yet migrated to the Cloudflare Worker.', tool, migration: 'pending' });
       try {
-        const result = await executeWorkerTool(tool, input.arguments && typeof input.arguments === 'object' ? input.arguments : {});
+        const result = await executeWorkerTool(tool, input.arguments && typeof input.arguments === 'object' ? input.arguments : {}, env);
         return reply(200, { ok: true, tool, runtime: 'cloudflare-worker', result });
       } catch (error) {
         return reply(400, { ok: false, tool, error: error.publicMessage || 'The tool could not complete this request.' });
