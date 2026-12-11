@@ -246,6 +246,7 @@ function chatSystemPrompt(metadata) {
     'User profile: '+String(p.about||'').slice(0,300)+'.',
     'Today: '+new Date().toISOString().slice(0,10)+'.',
     'When live web research results are included, use them as the source of truth for current facts, distinguish publication dates from event dates, cite supplied source URLs inline, and never claim to have searched unless results are present.',
+    'When the user includes a webpage URL and asks to inspect, summarize, review or analyze it, call read_website with that URL. When the user asks what a page looks like or asks for a picture, screenshot or preview, call webpage_preview. Show the page title and link, and embed retrieved page images using Markdown image syntax ![description](https://image-url). Explain these are actual page images, not a generated picture; never claim a full-page screenshot unless one was actually captured.',
     'When an image is attached, inspect the image itself before answering. Describe only what is visible and say if the image is unclear.'
   ].join('\n');
 }
@@ -347,10 +348,10 @@ async function requestChatModel(env,messages,task,toolSpecs) {
   throw last||new Error('Every configured model failed.');
 }
 const WORKER_TOOL_SCHEMAS = {
- read_website:{url:{type:'string'}},get_time:{timezone:{type:'string'}},calculator:{expression:{type:'string'}},get_weather:{location:{type:'string'}},wikipedia:{query:{type:'string'}},convert_currency:{amount:{type:'number'},from:{type:'string'},to:{type:'string'}},crypto_price:{coin:{type:'string'}},define_word:{word:{type:'string'}},country_info:{country:{type:'string'}},web_search:{query:{type:'string'}},base64_text:{action:{type:'string',enum:['encode','decode']},text:{type:'string'}},chart_tool:{type:{type:'string',enum:['bar','line']},title:{type:'string'},labels:{type:'array',items:{type:'string'}},values:{type:'array',items:{type:'number'}}},convert_units:{value:{type:'number'},from:{type:'string'},to:{type:'string'}},create_file:{filename:{type:'string'},content:{type:'string'}},csv_tool:{action:{type:'string',enum:['read','clean','summary','sort','filter','deduplicate','export']},csv:{type:'string'},column:{type:'string'},value:{type:'string'},direction:{type:'string',enum:['asc','desc']}},document_generation:{title:{type:'string'},content:{type:'string'},filename:{type:'string'}},document_tool:{filename:{type:'string'},content:{type:'string'},format:{type:'string',enum:['txt','md','json','csv','html']}},find_image:{query:{type:'string'}},find_videos:{query:{type:'string'}},json_tool:{action:{type:'string',enum:['validate','pretty','compact']},json:{type:'string'}},public_holidays:{country_code:{type:'string'},year:{type:'integer'}},qr_code:{data:{type:'string'}},read_document:{text:{type:'string'},content:{type:'string'},mime:{type:'string'}},remote_jobs:{query:{type:'string'},role:{type:'string'}},satellite_view:{location:{type:'string'}},serper_search:{query:{type:'string'}},spotlight_catalog:{action:{type:'string',enum:['providers','search']},query:{type:'string'},provider:{type:'string'},pageToken:{type:'string'}},tavily_search:{query:{type:'string'}}
+ read_website:{url:{type:'string'}},webpage_preview:{url:{type:'string'}},get_time:{timezone:{type:'string'}},calculator:{expression:{type:'string'}},get_weather:{location:{type:'string'}},wikipedia:{query:{type:'string'}},convert_currency:{amount:{type:'number'},from:{type:'string'},to:{type:'string'}},crypto_price:{coin:{type:'string'}},define_word:{word:{type:'string'}},country_info:{country:{type:'string'}},web_search:{query:{type:'string'}},base64_text:{action:{type:'string',enum:['encode','decode']},text:{type:'string'}},chart_tool:{type:{type:'string',enum:['bar','line']},title:{type:'string'},labels:{type:'array',items:{type:'string'}},values:{type:'array',items:{type:'number'}}},convert_units:{value:{type:'number'},from:{type:'string'},to:{type:'string'}},create_file:{filename:{type:'string'},content:{type:'string'}},csv_tool:{action:{type:'string',enum:['read','clean','summary','sort','filter','deduplicate','export']},csv:{type:'string'},column:{type:'string'},value:{type:'string'},direction:{type:'string',enum:['asc','desc']}},document_generation:{title:{type:'string'},content:{type:'string'},filename:{type:'string'}},document_tool:{filename:{type:'string'},content:{type:'string'},format:{type:'string',enum:['txt','md','json','csv','html']}},find_image:{query:{type:'string'}},find_videos:{query:{type:'string'}},json_tool:{action:{type:'string',enum:['validate','pretty','compact']},json:{type:'string'}},public_holidays:{country_code:{type:'string'},year:{type:'integer'}},qr_code:{data:{type:'string'}},read_document:{text:{type:'string'},content:{type:'string'},mime:{type:'string'}},remote_jobs:{query:{type:'string'},role:{type:'string'}},satellite_view:{location:{type:'string'}},serper_search:{query:{type:'string'}},spotlight_catalog:{action:{type:'string',enum:['providers','search']},query:{type:'string'},provider:{type:'string'},pageToken:{type:'string'}},tavily_search:{query:{type:'string'}}
 };
 const WORKER_TOOL_DESCRIPTIONS = {
- read_website:'Read a public HTTPS webpage.',get_time:'Get local time in an IANA time zone.',calculator:'Safely calculate arithmetic.',get_weather:'Get current weather and a five-day forecast.',wikipedia:'Find a Wikipedia article.',convert_currency:'Convert currencies using reference rates.',crypto_price:'Get current crypto prices.',define_word:'Look up an English dictionary definition.',country_info:'Get country facts.',web_search:'Search the web for current information.',base64_text:'Encode or decode plain UTF-8 text.',chart_tool:'Create an SVG chart from supplied data.',convert_units:'Convert units.',create_file:'Create a text-based file payload.',csv_tool:'Process CSV data.',document_generation:'Generate a PDF payload.',document_tool:'Create a text, Markdown, JSON, CSV or HTML document payload.',find_image:'Search for existing online images, not generated images.',find_videos:'Search YouTube videos.',json_tool:'Validate or format JSON.',public_holidays:'Look up public holidays.',qr_code:'Create a QR code URL; never encode secrets.',read_document:'Process supplied extracted text; PDF and Office OCR are not available.',remote_jobs:'Search for remote job openings.',satellite_view:'Return satellite map links.',serper_search:'Search the web with Serper.',spotlight_catalog:'Find video sources; YouTube currently supported.',tavily_search:'Search the web with configured providers.'
+ read_website:'Read and analyze the text of a public HTTPS webpage.',webpage_preview:'Retrieve actual preview and content images from a public webpage, including Open Graph and visible page images.',get_time:'Get local time in an IANA time zone.',calculator:'Safely calculate arithmetic.',get_weather:'Get current weather and a five-day forecast.',wikipedia:'Find a Wikipedia article.',convert_currency:'Convert currencies using reference rates.',crypto_price:'Get current crypto prices.',define_word:'Look up an English dictionary definition.',country_info:'Get country facts.',web_search:'Search the web for current information.',base64_text:'Encode or decode plain UTF-8 text.',chart_tool:'Create an SVG chart from supplied data.',convert_units:'Convert units.',create_file:'Create a text-based file payload.',csv_tool:'Process CSV data.',document_generation:'Generate a PDF payload.',document_tool:'Create a text, Markdown, JSON, CSV or HTML document payload.',find_image:'Search for existing online images, not generated images.',find_videos:'Search YouTube videos.',json_tool:'Validate or format JSON.',public_holidays:'Look up public holidays.',qr_code:'Create a QR code URL; never encode secrets.',read_document:'Process supplied extracted text; PDF and Office OCR are not available.',remote_jobs:'Search for remote job openings.',satellite_view:'Return satellite map links.',serper_search:'Search the web with Serper.',spotlight_catalog:'Find video sources; YouTube currently supported.',tavily_search:'Search the web with configured providers.'
 };
 function workerToolSpecs(){return [...WORKER_NATIVE_TOOLS].filter(n=>n!=='project_tool').map(name=>({type:'function',function:{name,description:WORKER_TOOL_DESCRIPTIONS[name]||name,parameters:{type:'object',properties:WORKER_TOOL_SCHEMAS[name]||{},required:[],additionalProperties:false}}}));}
 
@@ -431,7 +432,7 @@ async function handleNativeChat(request,env,reply,stream) {
 
 // ---- Native Worker tool execution. These tools run here; no Render forwarding.
 const WORKER_NATIVE_TOOLS = new Set([
-  'read_website','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search',
+  'read_website','webpage_preview','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search',
   'base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'
 ]);
 function workerToolError(message, code) { const e = new Error(message); e.publicMessage = message; e.code = code || 'tool_error'; return e; }
@@ -490,6 +491,35 @@ async function workerCrypto(a){const id=String(a.coin||a.id||'').toLowerCase().t
 async function workerDefine(a){const word=String(a.word||a.query||'').trim();if(!/^[\p{L}-]{1,60}$/u.test(word))throw workerToolError('Provide one word to define.');const j=await workerJson('https://api.dictionaryapi.dev/api/v2/entries/en/'+encodeURIComponent(word));return j.slice(0,2).map(x=>({word:x.word,phonetics:x.phonetics,meanings:(x.meanings||[]).slice(0,5).map(m=>({partOfSpeech:m.partOfSpeech,definitions:(m.definitions||[]).slice(0,4).map(d=>({definition:d.definition,example:d.example}))}))}));}
 async function workerCountry(a){const name=String(a.country||a.name||'').trim();if(!name)throw workerToolError('Provide a country name.');const j=await workerJson('https://restcountries.com/v3.1/name/'+encodeURIComponent(name)+'?fields=name,capital,region,subregion,population,area,currencies,languages,cca2,cca3,flags,timezones');return j.slice(0,3).map(c=>({name:c.name&&c.name.common,officialName:c.name&&c.name.official,capital:c.capital,region:c.region,subregion:c.subregion,population:c.population,area:c.area,currencies:c.currencies,languages:c.languages,code:c.cca2,flag:c.flags&&c.flags.png,timezones:c.timezones}));}
 async function workerReadWebsite(a){let u;try{u=new URL(String(a.url||''));}catch(_){throw workerToolError('Provide a valid HTTPS webpage URL.');}if(u.protocol!=='https:'||u.username||u.password||/^(localhost|.*\.localhost|.*\.local|127\.|10\.|192\.168\.|169\.254\.|0\.|::1|\[::1\])$/i.test(u.hostname))throw workerToolError('Only public HTTPS webpages can be read.');const r=await workerText(u.href,{headers:{Accept:'text/html,application/xhtml+xml,text/plain'}});let t=r.text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&quot;/gi,'"').replace(/\s+/g,' ').trim();return{url:u.href,title:(r.text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1]||'',text:t.slice(0,18000)};}
+
+async function workerPagePreview(a){
+ let u;try{u=new URL(String(a.url||''));}catch(_){throw workerToolError('Provide a valid HTTPS webpage URL.');}
+ const validHost=h=>u.protocol==='https:'&&!u.username&&!u.password&&!/^(localhost|.*\.localhost|.*\.local|127\.|10\.|192\.168\.|169\.254\.|0\.|::1|\[::1\])$/i.test(h);
+ if(!validHost(u.hostname))throw workerToolError('Only public HTTPS webpages can be previewed.');
+ const r=await workerText(u.href,{headers:{Accept:'text/html,application/xhtml+xml'}});
+ const html=r.text.slice(0,2500000);
+ const decode=v=>String(v||'').replace(/&amp;/gi,'&').replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&#x([0-9a-f]+);/gi,(_,h)=>String.fromCodePoint(parseInt(h,16))).replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Number(n)));
+ const attr=(tag,key)=>{const re=new RegExp('\\b'+key+'\\s*=\\s*("[^"]*"|\\'[^\\']*\\'|[^\\s>]+)','i'),m=tag.match(re);return m?m[1].replace(/^["']|["']$/g,''):'';};
+ const metas=[...html.matchAll(/<meta\b[^>]*>/gi)];
+ const meta=key=>{const tag=metas.find(x=>new RegExp('\\b(?:property|name)\\s*=\\s*["\\']'+key+'["\\']','i').test(x[0]));return tag?decode(attr(tag[0],'content')):'';};
+ const absolute=value=>{try{const x=new URL(decode(value),u);return x.protocol==='https:'?x.href:null;}catch(_){return null;}};
+ const title=decode((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1]||meta('og:title')||u.hostname).replace(/<[^>]+>/g,' ').trim().slice(0,220);
+ const description=meta('og:description')||meta('description')||meta('twitter:description');
+ const canonicalTag=(html.match(/<link\b[^>]*rel\s*=\s*["']canonical["'][^>]*>/i)||[])[0]||'';
+ const canonical=absolute(attr(canonicalTag,'href'))||u.href;
+ const candidates=[];
+ for(const key of ['og:image:secure_url','og:image','twitter:image','twitter:image:src']){const v=meta(key);if(v)candidates.push({url:absolute(v),alt:title,kind:key});}
+ for(const m of html.matchAll(/<img\b[^>]*>/gi)){
+  const tag=m[0],raw=attr(tag,'src')||attr(tag,'data-src')||attr(tag,'data-lazy-src')||attr(tag,'data-original');
+  const width=Number(attr(tag,'width')||0),height=Number(attr(tag,'height')||0);
+  if(raw&&width!==1&&height!==1)candidates.push({url:absolute(raw),alt:decode(attr(tag,'alt')||title),kind:'page image'});
+  if(candidates.length>=14)break;
+ }
+ const seen=new Set(),images=candidates.filter(x=>x.url&&!seen.has(x.url)&&seen.add(x.url)).slice(0,8);
+ const iconTag=(html.match(/<link\b[^>]*rel\s*=\s*["'][^"']*icon[^"']*["'][^>]*>/i)||'');
+ return {url:u.href,canonical,title,description:decode(description).slice(0,500),favicon:absolute(attr(iconTag,'href')),images,embedUrl:u.href,note:images.length?'These are actual preview/page images referenced by the webpage. A full-page screenshot is not available from this Worker.':'No public preview or page images were exposed in the page HTML. A full-page screenshot is not available from this Worker.'};
+}
+
 async function workerSearch(env,a,mode){const q=String(a.query||a.q||a.interest||'').trim();if(!q)throw workerToolError('Provide a search query.');if(mode==='images'){if(!env.SERPER_API_KEY)throw workerToolError('Image search needs the existing Serper API key.');const j=await workerJson(env.SERPER_SEARCH_URL||'https://google.serper.dev/images',{method:'POST',headers:{'X-API-KEY':env.SERPER_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({q,num:8,gl:String(env.SEARCH_COUNTRY||'ng').toLowerCase()})});return(j.images||[]).slice(0,8).map(x=>({title:x.title||'',imageUrl:x.imageUrl||'',sourceUrl:x.link||'',source:x.source||''}));}
  if(mode==='videos'){if(!env.YOUTUBE_API_KEY)throw workerToolError('Video search is not configured: the Worker needs the existing YouTube API key.');const j=await workerJson('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=10&q='+encodeURIComponent(q)+'&key='+encodeURIComponent(env.YOUTUBE_API_KEY));return(j.items||[]).map(x=>({id:x.id.videoId,title:x.snippet.title,channel:x.snippet.channelTitle,published:x.snippet.publishedAt,thumbnail:x.snippet.thumbnails&&x.snippet.thumbnails.high&&x.snippet.thumbnails.high.url,url:'https://www.youtube.com/watch?v='+x.id.videoId,embedUrl:'https://www.youtube-nocookie.com/embed/'+x.id.videoId}));}
  return await searchWeb(env,q);
@@ -513,6 +543,7 @@ async function workerExecute(env,name,a){
  if(name==='define_word')return workerDefine(a);
  if(name==='country_info')return workerCountry(a);
  if(name==='read_website')return workerReadWebsite(a);
+ if(name==='webpage_preview')return workerPagePreview(a);
  if(name==='web_search'||name==='tavily_search'||name==='serper_search')return workerSearch(env,a,'web');
  if(name==='find_image')return workerSearch(env,a,'images');
  if(name==='find_videos')return workerSearch(env,a,'videos');
@@ -642,7 +673,7 @@ export default {
         { id: 'pitch', label: 'Pitch Agent', implemented_in_backend: false, migration: 'not_migrated_to_worker' },
         { id: 'mailbot', label: 'Mailbot Agent', implemented_in_backend: false, migration: 'not_migrated_to_worker' }
       ];
-      const builtinTools = ['read_website','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search'];
+      const builtinTools = ['read_website','webpage_preview','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search'];
       const extraTools = ['base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','project_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'];
       const workerMigratedTools = new Set([...WORKER_NATIVE_TOOLS].filter(name => !['create_file','document_generation','document_tool','chart_tool','project_tool'].includes(name)));
       const workerPartialTools = new Set(['create_file','document_generation','document_tool','chart_tool','read_document','spotlight_catalog']);
@@ -653,7 +684,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-tools-v5',
+        worker_build: 'pelex-edge-shield-page-preview-v1',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
