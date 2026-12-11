@@ -432,7 +432,7 @@ async function handleNativeChat(request,env,reply,stream) {
 // ---- Native Worker tool execution. These tools run here; no Render forwarding.
 const WORKER_NATIVE_TOOLS = new Set([
   'read_website','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search',
-  'base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','project_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'
+  'base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'
 ]);
 function workerToolError(message, code) { const e = new Error(message); e.publicMessage = message; e.code = code || 'tool_error'; return e; }
 const workerJson = async (url, options={}) => {
@@ -644,9 +644,10 @@ export default {
       ];
       const builtinTools = ['read_website','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search'];
       const extraTools = ['base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','project_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'];
-      const workerMigratedTools = WORKER_NATIVE_TOOLS;
+      const workerMigratedTools = new Set([...WORKER_NATIVE_TOOLS].filter(name => !['create_file','document_generation','document_tool','chart_tool','project_tool'].includes(name)));
+      const workerPartialTools = new Set(['create_file','document_generation','document_tool','chart_tool','read_document','spotlight_catalog']);
       const toolInventory = [...builtinTools, ...extraTools].map(name => ({
-        name, implemented_in_backend: true, implemented_in_worker: workerMigratedTools.has(name), migration: workerMigratedTools.has(name) ? 'worker_native' : 'not_migrated_to_worker'
+        name, implemented_in_backend: true, implemented_in_worker: workerMigratedTools.has(name) || workerPartialTools.has(name), migration: workerMigratedTools.has(name) ? 'worker_native' : workerPartialTools.has(name) ? 'worker_partial' : 'not_migrated_to_worker'
       }));
       const configuredModels = [...new Set(Object.values(providers).flatMap(p => p.models))];
       return reply(200, {
@@ -658,9 +659,9 @@ export default {
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
         integrations,
         agents,
-        tools: { count: toolInventory.length, inventory: toolInventory },
+        tools: { count: toolInventory.length, migrated: toolInventory.filter(t => t.migration === 'worker_native').length, partial: toolInventory.filter(t => t.migration === 'worker_partial').length, pending: toolInventory.filter(t => t.migration === 'not_migrated_to_worker').length, inventory: toolInventory },
         security: { guest_chat_captcha_required: false, signup_signin_captcha: 'frontend_flow_not_yet_migrated', rate_limits: 'backend policy must be ported and verified' },
-        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_basic_business_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v1', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
+        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_basic_business_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v2', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
       });
     }
 
