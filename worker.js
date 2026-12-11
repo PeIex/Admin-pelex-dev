@@ -291,12 +291,12 @@ function anthropicMessages(messages) {
   return {system,messages:converted};
 }
 function needsLiveSearch(query) {
-  return /\\b(latest|current|currently|today|tonight|this week|this month|breaking|recent|news|update|updates|live|right now|as of|search (the )?web|look up|find online|what happened|who won|score|results today)\\b/i.test(String(query||''));
+  return /\b(latest|current|currently|today|tonight|this week|this month|breaking|recent|news|update|updates|live|right now|as of|search (the )?web|look up|find online|what happened|who won|score|results today)\b/i.test(String(query||''));
 }
 async function searchWeb(env,query) {
   const q=String(query||'').trim().slice(0,500),tasks=[];
   if(env.TAVILY_API_KEY) tasks.push((async()=>{
-    const r=await fetch(String(env.TAVILY_BASE||'https://api.tavily.com').replace(/\\/+$/,'')+'/search',{method:'POST',headers:{Authorization:'Bearer '+env.TAVILY_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({query:q,topic:/\\b(news|breaking|latest|today)\\b/i.test(q)?'news':'general',search_depth:'basic',max_results:6,include_answer:true}),signal:AbortSignal.timeout(14000)});
+    const r=await fetch(String(env.TAVILY_BASE||'https://api.tavily.com').replace(/\/+$/,'')+'/search',{method:'POST',headers:{Authorization:'Bearer '+env.TAVILY_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({query:q,topic:/\b(news|breaking|latest|today)\b/i.test(q)?'news':'general',search_depth:'basic',max_results:6,include_answer:true}),signal:AbortSignal.timeout(14000)});
     if(!r.ok)throw new Error('Tavily HTTP '+r.status);const j=await r.json();
     return {provider:'Tavily',answer:String(j.answer||''),rows:(j.results||[]).slice(0,6).map(x=>({title:String(x.title||'Web result').slice(0,180),url:String(x.url||''),snippet:String(x.content||'').slice(0,700),date:x.published_date||null}))};
   })());
