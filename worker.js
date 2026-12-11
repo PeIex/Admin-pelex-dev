@@ -501,7 +501,7 @@ async function workerPagePreview(a){
  const decode=v=>String(v||'').replace(/&amp;/gi,'&').replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&#x([0-9a-f]+);/gi,(_,h)=>String.fromCodePoint(parseInt(h,16))).replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Number(n)));
  const attr=(tag,key)=>{const re=new RegExp("\\b"+key+"\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)","i"),m=tag.match(re);return m?m[1].replace(/^[\"']|[\"']$/g,''):'';};
  const metas=[...html.matchAll(/<meta\b[^>]*>/gi)];
- const meta=key=>{const tag=metas.find(x=>new RegExp('\\b(?:property|name)\\s*=\\s*["\\']'+key+'["\\']','i').test(x[0]));return tag?decode(attr(tag[0],'content')):'';};
+ const meta=key=>{const k=String(key).toLowerCase();const tag=metas.find(x=>{const t=x[0].toLowerCase();return t.includes('property="'+k+'"')||t.includes("property='"+k+"'")||t.includes('name="'+k+'"')||t.includes("name='"+k+"'");});return tag?decode(attr(tag[0],'content')):'';};
  const absolute=value=>{try{const x=new URL(decode(value),u);return x.protocol==='https:'?x.href:null;}catch(_){return null;}};
  const title=decode((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)||[])[1]||meta('og:title')||u.hostname).replace(/<[^>]+>/g,' ').trim().slice(0,220);
  const description=meta('og:description')||meta('description')||meta('twitter:description');
