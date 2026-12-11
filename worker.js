@@ -988,8 +988,8 @@ export default {
       ];
       const builtinTools = ['read_website','webpage_preview','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search'];
       const extraTools = ['base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','project_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'];
-      const workerMigratedTools = new Set([...WORKER_NATIVE_TOOLS].filter(name => !['create_file','document_generation','document_tool','chart_tool','project_tool'].includes(name)));
-      const workerPartialTools = new Set(['create_file','document_generation','document_tool','chart_tool','read_document','spotlight_catalog']);
+      const workerMigratedTools = new Set([...WORKER_NATIVE_TOOLS].filter(name => !['create_file','document_generation','document_tool','chart_tool','read_document'].includes(name)));
+      const workerPartialTools = new Set(['create_file','document_generation','document_tool','chart_tool','read_document']);
       const toolInventory = [...builtinTools, ...extraTools].map(name => ({
         name, implemented_in_backend: true, implemented_in_worker: workerMigratedTools.has(name) || workerPartialTools.has(name), migration: workerMigratedTools.has(name) ? 'worker_native' : workerPartialTools.has(name) ? 'worker_partial' : 'not_migrated_to_worker'
       }));
