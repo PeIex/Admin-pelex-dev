@@ -912,9 +912,9 @@ async function workerVoiceTranscribe(request,env,reply){
  if(!b64||b64.length>8*1024*1024)return reply(413,{error:'Audio is missing or exceeds the 6 MB limit.'});
  let binary;try{binary=atob(b64)}catch(_){return reply(400,{error:'Audio data is not valid base64.'})}
  const audio=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)audio[i]=binary.charCodeAt(i);
- const language=String(body.language||'').slice(0,12);
+ const language=String(body.language||'').slice(0,2).toLowerCase();
  try{
-  const result=await env.AI.run('@cf/openai/whisper-large-v3-turbo',{audio:b64,task:'transcribe',...(language?{language}:{}),vad_filter:true});
+  const result=await env.AI.run('@cf/openai/whisper-large-v3-turbo',{audio:[...audio],task:'transcribe',...(language?{language}:{}),vad_filter:true});
   const transcript=String(result&& (result.text||(result.transcription_info&&result.transcription_info.text))||'').trim();
   if(!transcript)return reply(422,{error:'No speech could be recognized in that recording.'});
   return reply(200,{text:transcript,provider:'cloudflare-workers-ai',model:'@cf/openai/whisper-large-v3-turbo'});
