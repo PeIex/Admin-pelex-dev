@@ -25,6 +25,24 @@ const FORWARD_HOOKS = ['/hooks/paystack', '/hooks/user-created', '/emails/produc
 
 const enc = new TextEncoder();
 
+// Accept the common Cloudflare binding names used for the same Supabase project.
+// SUPABASE_URL remains the canonical name; aliases avoid false-negative health
+// checks when an existing deployment uses a project/API URL binding name.
+function supabaseBase(env) {
+  const raw = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || env.SUPABASE_API_URL || env.SUPABASE_ENDPOINT || '';
+  const value = String(raw).trim().replace(/\\/+$/, '');
+  return /^https:\/\/[a-z0-9-]+\\.supabase\\.co$/i.test(value) ? value : '';
+}
+function sbOn(env) {
+  return !!(supabaseBase(env) && (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY));
+}
+function supabaseServiceKey(env) {
+  return String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || '');
+}
+function supabaseAnonKey(env) {
+  return String(env.SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_PUBLISHABLE_DEFAULT_KEY || '');
+}
+
 // Best-effort per-isolate guest issuance limits; configure edge-wide limits in Cloudflare too.
 const guestRate = new Map();
 function rateAllowed(key, limit, windowMs) {
@@ -94,7 +112,7 @@ function fromFlutterwave(evt) {
 }
 
 async function saveToLedger(env, token, provider, p, raw) {
-  const r = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/ingest_payment`, {
+  const r = await fetch(`${supabaseBase(env)}/rest/v1/rpc/ingest_payment`, {
     method: 'POST',
     headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY, 'Content-Type': 'application/json' },
     body: JSON.stringify({ p_token: token, p_provider: provider, p_event_id: p.event_id, p_event_type: p.event_type, p_amount: p.amount,
@@ -175,7 +193,7 @@ async function identifyChatUser(request,env) {
   const m=/^Bearer\s+(\S+)$/i.exec(request.headers.get('Authorization')||'');if(!m)return null;
   if(m[1].startsWith('g1.'))return validGuestToken(m[1],env);
   const url=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
-  const anon=env.SUPABASE_ANON_KEY||'';
+  const anon=supabaseAnonKey(env);
   if(!url||!anon||!m[1].startsWith('eyJ'))return null;
   try {
     const r=await fetch(url+'/auth/v1/user',{headers:{apikey:anon,Authorization:'Bearer '+m[1]},signal:AbortSignal.timeout(7000)});
@@ -184,7 +202,7 @@ async function identifyChatUser(request,env) {
 }
 function chatSupabase(env) {
   const url=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
-  const key=env.SUPABASE_SERVICE_ROLE_KEY||'';
+  const key=supabaseServiceKey(env);
   return url&&key?{url,key}:null;
 }
 async function readChatMemory(env,who,sid) {
@@ -238,7 +256,7 @@ function safeChatHistory(value,currentText) {
 function workerValidUuid(value){return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value||''));}
 async function workerSbFetch(env,path,init={}){
  const base=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
- const key=String(env.SUPABASE_SERVICE_ROLE_KEY||'');
+ const key=String(supabaseServiceKey(env));
  if(!base||!key)throw new Error('Business data connection is not configured on this Worker.');
  return fetch(base+path,{...init,headers:{apikey:key,Authorization:'Bearer '+key,...(init.headers||{})},signal:AbortSignal.timeout(12000)});
 }
@@ -260,7 +278,7 @@ async function workerFetchAllBusinessRows(env,path, pageSize = 1000, maxRows = 5
   return { rows, truncated: true };
 }
 async function workerLoadBusinessContext(env,userId, workspaceId, projectId, periodMonth) {
-  if (!workerValidUuid(userId) || !workerValidUuid(workspaceId) || !sbOn()) throw new Error('Select a valid business workspace and sign in.');
+  if (!workerValidUuid(userId) || !workerValidUuid(workspaceId) || !sbOn(env)) throw new Error('Select a valid business workspace and sign in.');
   const memberRes = await workerSbFetch(env, '/rest/v1/workspace_members?select=role&workspace_id=eq.' + encodeURIComponent(workspaceId) + '&user_id=eq.' + encodeURIComponent(userId) + '&limit=1');
   if (!memberRes.ok) throw new Error('Business workspace access could not be verified.');
   const membership = await memberRes.json();
@@ -769,7 +787,7 @@ function workerCsv(a){const rows=workerCsvParse(String(a.csv||''));if(!rows.leng
 function workerB64(bytes){let bin='';const a=new Uint8Array(bytes);for(let i=0;i<a.length;i+=0x8000)bin+=String.fromCharCode(...a.subarray(i,i+0x8000));return btoa(bin);}
 
 async function workerSaveFile(env,{name,mime,bytes,folder}){
- const base=String(env.SUPABASE_URL||'').replace(/\/+$/,''),key=String(env.SUPABASE_SERVICE_ROLE_KEY||''),bucket=String(env.MEDIA_BUCKET||'pelex-media');
+ const base=String(env.SUPABASE_URL||'').replace(/\/+$/,''),key=String(supabaseServiceKey(env)),bucket=String(env.MEDIA_BUCKET||'pelex-media');
  if(!base||!key)throw workerToolError('File storage is not configured on the Worker.');
  if(!(bytes instanceof Uint8Array)||!bytes.length)throw workerToolError('The file is empty.');
  if(bytes.length>8*1024*1024)throw workerToolError('The file exceeds the 8 MB limit.');
@@ -795,7 +813,7 @@ async function workerMediaDownload(request,env){
  const hkey=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  const expected=hex(await crypto.subtle.sign('HMAC',hkey,enc.encode(path+'|'+name+'|'+expires)));
  if(!/^[a-f0-9]{64}$/i.test(sig)||!sameText(expected,sig))return new Response('Invalid download link',{status:403});
- const base=String(env.SUPABASE_URL||'').replace(/\/+$/,''),key=String(env.SUPABASE_SERVICE_ROLE_KEY||''),bucket=String(env.MEDIA_BUCKET||'pelex-media');
+ const base=String(env.SUPABASE_URL||'').replace(/\/+$/,''),key=String(supabaseServiceKey(env)),bucket=String(env.MEDIA_BUCKET||'pelex-media');
  if(!base||!key)return new Response('File storage unavailable',{status:503});
  const file=await fetch(base+'/storage/v1/object/'+encodeURIComponent(bucket)+'/'+path.split('/').map(encodeURIComponent).join('/'),{headers:{apikey:key,Authorization:'Bearer '+key},signal:AbortSignal.timeout(25000)});
  if(!file.ok)return new Response('The saved file could not be retrieved.',{status:file.status===404?404:502});
@@ -869,7 +887,7 @@ async function workerExecute(env,name,a){
  if(name==='read_document'){const content=String(a.text||a.content||'');const type=String(a.mime||a.type||'text/plain');if(!content)throw workerToolError('Provide extracted document text or a text-based file payload.');if(type.includes('pdf')||type.includes('officedocument'))throw workerToolError('PDF and Office OCR/parser libraries have not yet been ported to the Worker runtime. Text, CSV and JSON content can be processed.');return content.slice(0,50000);}
  if(name==='satellite_view'){const q=String(a.location||a.query||'').trim();if(!q)throw workerToolError('Provide a location to view.');return{satelliteUrl:'https://www.google.com/maps/@?api=1&map_action=map&basemap=satellite&query='+encodeURIComponent(q),earthUrl:'https://earth.google.com/web/search/'+encodeURIComponent(q),note:'Opens a satellite map; this tool does not download imagery.'};}
  if(name==='spotlight_catalog'){const action=String(a.action||'search');if(action==='providers')return{providers:[{id:'youtube',configured:!!env.YOUTUBE_API_KEY},{id:'vimeo',configured:!!env.VIMEO_ACCESS_TOKEN},{id:'pixabay',configured:!!env.PIXABAY_API_KEY},{id:'internet_archive',configured:true},{id:'peertube',configured:true}]};return workerSearch(env,{query:a.query||a.interest||''},'videos');}
- if(name==='project_tool'){if(!env.SUPABASE_URL||!env.SUPABASE_SERVICE_ROLE_KEY)throw workerToolError('Business project data requires both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the Worker.');throw workerToolError('The Business project schema and existing record operations must be ported against the live Supabase tables before this tool can write data. No records were changed.');}
+ if(name==='project_tool'){if(!sbOn(env))throw workerToolError('Business project data requires both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the Worker.');throw workerToolError('The Business project schema and existing record operations must be ported against the live Supabase tables before this tool can write data. No records were changed.');}
  throw workerToolError('This tool has no Worker implementation yet.');
 }
 async function executeWorkerTool(name,args,env){if(!WORKER_NATIVE_TOOLS.has(name))throw workerToolError('This tool has not yet been migrated to the Cloudflare Worker.','not_migrated');return await workerExecute(env,name,args||{});}
@@ -963,14 +981,15 @@ export default {
           models: configured ? (explicit.length? [...new Set(explicit)] : def.defaults) : []
         }];
       }));
-      const hasSupabaseUrl=!!env.SUPABASE_URL;
-      const hasSupabaseServiceKey=!!env.SUPABASE_SERVICE_ROLE_KEY;
-      const hasSupabaseAnonKey=!!env.SUPABASE_ANON_KEY;
+      const hasSupabaseUrl=!!supabaseBase(env);
+      const hasSupabaseServiceKey=!!supabaseServiceKey(env);
+      const hasSupabaseAnonKey=!!supabaseAnonKey(env);
       const integrations = {
         supabase: hasSupabaseUrl&&hasSupabaseServiceKey,
         supabase_url: hasSupabaseUrl,
         supabase_service_role: hasSupabaseServiceKey,
         supabase_anon: hasSupabaseAnonKey,
+        supabase_auth: hasSupabaseUrl&&hasSupabaseAnonKey,
         turnstile: !!env.TURNSTILE_SECRET_KEY,
         signing: !!(env.SIGNING_SECRET||hasSupabaseServiceKey),
         edge_secret: !!env.EDGE_SECRET,
@@ -997,7 +1016,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-business-files-spotlight-v1',
+        worker_build: 'pelex-edge-shield-supabase-binding-diagnostics-v2',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
