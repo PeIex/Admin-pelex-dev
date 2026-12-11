@@ -945,24 +945,26 @@ async function workerVoiceTranscribe(request,env,reply){
   return reply(200,{text:transcript,provider:'cloudflare-workers-ai',model:'@cf/openai/whisper-large-v3-turbo'});
  }catch(e){return reply(502,{error:'Cloudflare speech recognition could not process this recording.',detail:String(e&&e.message||'').slice(0,180)});}
 }
-async function workerVoiceSpeak(request,env){
- if(!env.AI||typeof env.AI.run!=='function')return new Response(JSON.stringify({error:'Cloudflare Workers AI is not bound to this Worker.'}),{status:503,headers:{'Content-Type':'application/json'}});
+async function workerVoiceSpeak(request,env,cors={}){
+ const jsonHeaders={'Content-Type':'application/json',...cors,'Cache-Control':'no-store'};
+ const errorResponse=(message,status,code)=>new Response(JSON.stringify({error:message,...(code?{code}:{})}),{status,headers:jsonHeaders});
+ if(!env.AI||typeof env.AI.run!=='function')return errorResponse('Cloudflare Workers AI is not bound to this Worker.',503);
  const who=await identifyChatUser(request,env);
- if(!who)return new Response(JSON.stringify({error:'Please sign in, or confirm you are human, to use voice replies.',code:'auth'}),{status:401,headers:{'Content-Type':'application/json'}});
- if(!chatLimit('voice-tts:'+who.id,20,60000))return new Response(JSON.stringify({error:'Too many voice requests. Please wait a moment.'}),{status:429,headers:{'Content-Type':'application/json'}});
- let body;try{body=await request.json()}catch(_){return new Response('Invalid voice request.',{status:400})}
+ if(!who)return errorResponse('Please sign in, or confirm you are human, to use voice replies.',401,'auth');
+ if(!chatLimit('voice-tts:'+who.id,20,60000))return errorResponse('Too many voice requests. Please wait a moment.',429);
+ let body;try{body=await request.json()}catch(_){return new Response('Invalid voice request.',{status:400,headers:{...cors,'Cache-Control':'no-store'}})}
  const text=String(body.text||'').trim().slice(0,1800);
- if(!text)return new Response('Text is required.',{status:400});
+ if(!text)return new Response('Text is required.',{status:400,headers:{...cors,'Cache-Control':'no-store'}});
  const requested=String(body.voice||'female').toLowerCase();
  const speaker=requested==='male'?'zeus':'luna';
  try{
   const audio=await env.AI.run('@cf/deepgram/aura-2-en',{text,speaker,encoding:'mp3'},{returnRawResponse:true});
-  if(audio instanceof Response)return new Response(audio.body,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
+  if(audio instanceof Response)return new Response(audio.body,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai',...cors}});
   const stream=audio&&audio.audio?audio.audio:audio;
   if(stream instanceof ReadableStream)return new Response(stream,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
   const bytes=stream instanceof Uint8Array?stream:new Uint8Array(stream);
-  return new Response(bytes,{status:200,headers:{'Content-Type':'audio/mpeg','Content-Length':String(bytes.byteLength),'Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
- }catch(e){return new Response(JSON.stringify({error:'Cloudflare speech generation failed.',detail:String(e&&e.message||'').slice(0,180)}),{status:502,headers:{'Content-Type':'application/json'}})}
+  return new Response(bytes,{status:200,headers:{'Content-Type':'audio/mpeg','Content-Length':String(bytes.byteLength),'Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai',...cors}});
+ }catch(e){return new Response(JSON.stringify({error:'Cloudflare speech generation failed.',detail:String(e&&e.message||'').slice(0,180)}),{status:502,headers:jsonHeaders})}
 }
 
 const PATHS = ['/chat', '/chat/stream', '/auth/guest', '/voice/stt', '/tools/execute'];
@@ -1132,7 +1134,7 @@ export default {
     if (url.pathname === '/voice/tts' && request.method === 'POST') {
       if (!okOrigin) return reply(403,{error:'This address only works from the Pelex site.'});
       if (!(request.headers.get('Content-Type')||'').includes('application/json')) return reply(415,{error:'Unsupported content type.'});
-      return await workerVoiceSpeak(request,env);
+      return await workerVoiceSpeak(request,env,cors);
     }
 
     if (url.pathname === '/chat' || url.pathname === '/chat/stream') {
