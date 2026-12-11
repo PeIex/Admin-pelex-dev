@@ -401,7 +401,82 @@ async function handleNativeChat(request,env,reply,stream) {
   }catch(_){return reply(502,{error:'The agent could not reply right now. Please try again shortly.'});}
 }
 
-const PATHS = ['/chat', '/chat/stream', '/auth/guest', '/voice/stt'];
+
+// ---- Native Worker tool execution. These tools run here; no Render forwarding.
+const WORKER_NATIVE_TOOLS = new Set(['base64_text','convert_units','json_tool','public_holidays']);
+function workerToolError(message) { const e = new Error(message); e.publicMessage = message; return e; }
+function workerToolBase64(args) {
+  const action = String(args.action || '');
+  const value = String(args.text ?? '');
+  if (!['encode','decode'].includes(action)) throw workerToolError('Choose encode or decode.');
+  if (!value || value.length > 20000) throw workerToolError('Give me text up to 20,000 characters.');
+  if (action === 'encode') {
+    const bytes = enc.encode(value); let binary = '';
+    for (let i=0;i<bytes.length;i+=0x8000) binary += String.fromCharCode(...bytes.subarray(i,i+0x8000));
+    return btoa(binary);
+  }
+  const compact = value.replace(/\\s+/g,'');
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) throw workerToolError('That is not valid base64.');
+  try {
+    const binary = atob(compact.replace(/-/g,'+').replace(/_/g,'/'));
+    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+    return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  } catch (_) { throw workerToolError('That base64 is invalid or does not contain plain UTF-8 text.'); }
+}
+const WORKER_UNITS = {
+  length:{m:1,km:1000,cm:.01,mm:.001,mi:1609.344,yd:.9144,ft:.3048,in:.0254},
+  mass:{kg:1,g:.001,mg:.000001,lb:.45359237,oz:.028349523125,t:1000},
+  volume:{l:1,ml:.001,gal:3.785411784,qt:.946352946,pt:.473176473,cup:.2365882365,floz:.0295735295625},
+  speed:{'m/s':1,'km/h':.2777777778,mph:.44704,kn:.5144444444},
+  data:{b:1,kb:1000,mb:1e6,gb:1e9,tb:1e12},
+  area:{m2:1,km2:1e6,ha:10000,acre:4046.8564224,ft2:.09290304}
+};
+const WORKER_UNIT_ALIASES = {meter:'m',meters:'m',metre:'m',kilometer:'km',kilometers:'km',mile:'mi',miles:'mi',foot:'ft',feet:'ft',inch:'in',inches:'in',kilogram:'kg',kilograms:'kg',gram:'g',grams:'g',pound:'lb',pounds:'lb',lbs:'lb',ounce:'oz',ounces:'oz',liter:'l',liters:'l',litre:'l',litres:'l',gallon:'gal',gallons:'gal',kph:'km/h',kmh:'km/h',mps:'m/s',knot:'kn',knots:'kn',hectare:'ha',acres:'acre',c:'c',celsius:'c',f:'f',fahrenheit:'f',kelvin:'k'};
+function workerConvertUnits(args) {
+  const value=Number(args.value), norm=u=>{u=String(u||'').trim().toLowerCase().replace(/²/g,'2').replace('°','');return WORKER_UNIT_ALIASES[u]||u;};
+  const from=norm(args.from),to=norm(args.to);
+  if(!Number.isFinite(value))throw workerToolError('The value must be a number.');
+  let result;
+  if(['c','f','k'].includes(from)&&['c','f','k'].includes(to)){
+    const c=from==='c'?value:from==='f'?(value-32)*5/9:value-273.15;
+    result=to==='c'?c:to==='f'?c*9/5+32:c+273.15;
+    return value+' °'+from.toUpperCase()+' = '+(Math.round(result*1e6)/1e6)+' °'+to.toUpperCase();
+  }
+  for(const kind of Object.keys(WORKER_UNITS))if(WORKER_UNITS[kind][from]&&WORKER_UNITS[kind][to]){
+    result=value*WORKER_UNITS[kind][from]/WORKER_UNITS[kind][to];
+    return value+' '+from+' = '+(Math.round(result*1e6)/1e6)+' '+to;
+  }
+  throw workerToolError('I cannot convert between "'+String(args.from||'').slice(0,20)+'" and "'+String(args.to||'').slice(0,20)+'".');
+}
+function workerJsonTool(args) {
+  if(typeof args.json!=='string')throw workerToolError('Please provide JSON text.');
+  let parsed;try{parsed=JSON.parse(args.json);}catch(e){return {valid:false,error:String(e.message||'Invalid JSON'),message:'The supplied text is not valid JSON.'};}
+  if(args.action==='pretty')return {valid:true,result:JSON.stringify(parsed,null,2)};
+  if(args.action==='compact')return {valid:true,result:JSON.stringify(parsed)};
+  if(args.action==='validate')return {valid:true,message:'The JSON is valid.'};
+  throw workerToolError('Choose validate, pretty or compact.');
+}
+async function workerPublicHolidays(args) {
+  const country=String(args.country_code||'').toUpperCase();
+  if(!/^[A-Z]{2}$/.test(country))throw workerToolError('Use a two-letter country code, for example NG.');
+  const year=Number(args.year)||new Date().getUTCFullYear();
+  if(!Number.isInteger(year)||year<1975||year>2075)throw workerToolError('That year is out of range.');
+  const response=await fetch('https://date.nager.at/api/v3/PublicHolidays/'+year+'/'+country,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(12000)});
+  if(!response.ok)throw workerToolError(response.status===404?'No public-holiday data was found for that country and year.':'The public-holiday service is temporarily unavailable.');
+  const rows=await response.json();
+  if(!Array.isArray(rows)||!rows.length)throw workerToolError('No holidays were found.');
+  return rows.map(h=>({date:h.date,name:h.name,localName:h.localName,countryCode:h.countryCode,global:h.global,types:h.types}));
+}
+async function executeWorkerTool(name,args) {
+  if(!WORKER_NATIVE_TOOLS.has(name))throw workerToolError('This tool has not yet been migrated to the Cloudflare Worker.');
+  if(name==='base64_text')return workerToolBase64(args||{});
+  if(name==='convert_units')return workerConvertUnits(args||{});
+  if(name==='json_tool')return workerJsonTool(args||{});
+  if(name==='public_holidays')return await workerPublicHolidays(args||{});
+  throw workerToolError('Tool is not available.');
+}
+
+const PATHS = ['/chat', '/chat/stream', '/auth/guest', '/voice/stt', '/tools/execute'];
 const GET_PATHS = ['/commands'];
 
 // Removes any backend address or internal path from text the browser is about to show.
@@ -515,8 +590,9 @@ export default {
       ];
       const builtinTools = ['read_website','get_time','calculator','get_weather','wikipedia','convert_currency','crypto_price','define_word','country_info','web_search'];
       const extraTools = ['base64_text','chart_tool','convert_units','create_file','csv_tool','document_generation','document_tool','find_image','find_videos','json_tool','project_tool','public_holidays','qr_code','read_document','remote_jobs','satellite_view','serper_search','spotlight_catalog','tavily_search'];
+      const workerMigratedTools = new Set(['base64_text','convert_units','json_tool','public_holidays']);
       const toolInventory = [...builtinTools, ...extraTools].map(name => ({
-        name, implemented_in_backend: true, migration: 'not_migrated_to_worker'
+        name, implemented_in_backend: true, implemented_in_worker: workerMigratedTools.has(name), migration: workerMigratedTools.has(name) ? 'worker_native' : 'not_migrated_to_worker'
       }));
       const configuredModels = [...new Set(Object.values(providers).flatMap(p => p.models))];
       return reply(200, {
@@ -532,6 +608,27 @@ export default {
         security: { guest_chat_captcha_required: false, signup_signin_captcha: 'frontend_flow_not_yet_migrated', rate_limits: 'backend policy must be ported and verified' },
         migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_basic_business_pitch_mailbot_pending', tools: 'pending', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
       });
+    }
+
+
+    if (url.pathname === '/tools/execute') {
+      if (!okOrigin) return reply(403, { error: 'This address only works from the Pelex site.' });
+      if (request.method !== 'POST') return reply(405, { error: 'Method not allowed.' });
+      if (!(request.headers.get('Content-Type') || '').includes('application/json')) return reply(415, { error: 'Unsupported content type.' });
+      if (Number(request.headers.get('Content-Length') || 0) > 100000) return reply(413, { error: 'Tool request too large.' });
+      const who = await identifyChatUser(request, env);
+      if (!who) return reply(401, { error: 'Please sign in, or confirm you are human, to use Pelex tools.', code: 'auth' });
+      if (!chatLimit('tool:'+who.id, 30, 60000)) return reply(429, { error: 'Too many tool requests. Wait a moment.' });
+      let input;
+      try { input = await request.json(); } catch (_) { return reply(400, { error: 'Invalid JSON request.' }); }
+      const tool = String(input.tool || '');
+      if (!WORKER_NATIVE_TOOLS.has(tool)) return reply(501, { error: 'This tool is not yet migrated to the Cloudflare Worker.', tool, migration: 'pending' });
+      try {
+        const result = await executeWorkerTool(tool, input.arguments && typeof input.arguments === 'object' ? input.arguments : {});
+        return reply(200, { ok: true, tool, runtime: 'cloudflare-worker', result });
+      } catch (error) {
+        return reply(400, { ok: false, tool, error: error.publicMessage || 'The tool could not complete this request.' });
+      }
     }
 
     if (url.pathname === '/chat' || url.pathname === '/chat/stream') {
