@@ -896,6 +896,45 @@ async function workerExecute(env,name,a){
 }
 async function executeWorkerTool(name,args,env){if(!WORKER_NATIVE_TOOLS.has(name))throw workerToolError('This tool has not yet been migrated to the Cloudflare Worker.','not_migrated');return await workerExecute(env,name,args||{});}
 
+
+async function workerVoiceTranscribe(request,env,reply){
+ if(!env.AI||typeof env.AI.run!=='function')return reply(503,{error:'Cloudflare Workers AI is not bound to this Worker.'});
+ const who=await identifyChatUser(request,env);
+ if(!who)return reply(401,{error:'Please sign in, or confirm you are human, to use voice transcription.',code:'auth'});
+ if(!chatLimit('voice:'+who.id,12,60000))return reply(429,{error:'Too many voice requests. Please wait a moment.'});
+ let body;try{body=await request.json()}catch(_){return reply(400,{error:'Invalid voice request.'})}
+ const b64=String(body.audio||'').replace(/^data:audio\\/[^;]+;base64,/i,'');
+ if(!b64||b64.length>8*1024*1024)return reply(413,{error:'Audio is missing or exceeds the 6 MB limit.'});
+ let binary;try{binary=atob(b64)}catch(_){return reply(400,{error:'Audio data is not valid base64.'})}
+ const audio=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)audio[i]=binary.charCodeAt(i);
+ const language=String(body.language||'').slice(0,12);
+ try{
+  const result=await env.AI.run('@cf/openai/whisper-large-v3-turbo',{audio:[...audio],task:'transcribe',...(language?{language}:{}),vad_filter:true});
+  const transcript=String(result&& (result.text||(result.transcription_info&&result.transcription_info.text))||'').trim();
+  if(!transcript)return reply(422,{error:'No speech could be recognized in that recording.'});
+  return reply(200,{text:transcript,provider:'cloudflare-workers-ai',model:'@cf/openai/whisper-large-v3-turbo'});
+ }catch(e){return reply(502,{error:'Cloudflare speech recognition could not process this recording.',detail:String(e&&e.message||'').slice(0,180)});}
+}
+async function workerVoiceSpeak(request,env){
+ if(!env.AI||typeof env.AI.run!=='function')return new Response(JSON.stringify({error:'Cloudflare Workers AI is not bound to this Worker.'}),{status:503,headers:{'Content-Type':'application/json'}});
+ const who=await identifyChatUser(request,env);
+ if(!who)return new Response(JSON.stringify({error:'Please sign in, or confirm you are human, to use voice replies.',code:'auth'}),{status:401,headers:{'Content-Type':'application/json'}});
+ if(!chatLimit('voice-tts:'+who.id,20,60000))return new Response(JSON.stringify({error:'Too many voice requests. Please wait a moment.'}),{status:429,headers:{'Content-Type':'application/json'}});
+ let body;try{body=await request.json()}catch(_){return new Response('Invalid voice request.',{status:400})}
+ const text=String(body.text||'').trim().slice(0,1800);
+ if(!text)return new Response('Text is required.',{status:400});
+ const requested=String(body.voice||'female').toLowerCase();
+ const speaker=requested==='male'?'zeus':'luna';
+ try{
+  const audio=await env.AI.run('@cf/deepgram/aura-2-en',{text,speaker,encoding:'mp3'});
+  if(audio instanceof Response)return new Response(audio.body,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
+  const stream=audio&&audio.audio?audio.audio:audio;
+  if(stream instanceof ReadableStream)return new Response(stream,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
+  const bytes=stream instanceof Uint8Array?stream:new Uint8Array(stream);
+  return new Response(bytes,{status:200,headers:{'Content-Type':'audio/mpeg','Content-Length':String(bytes.byteLength),'Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
+ }catch(e){return new Response(JSON.stringify({error:'Cloudflare speech generation failed.',detail:String(e&&e.message||'').slice(0,180)}),{status:502,headers:{'Content-Type':'application/json'}})}
+}
+
 const PATHS = ['/chat', '/chat/stream', '/auth/guest', '/voice/stt', '/tools/execute'];
 const GET_PATHS = ['/commands'];
 
@@ -1020,7 +1059,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-supabase-binding-diagnostics-v2',
+        worker_build: 'pelex-edge-shield-cloudflare-voice-website-extractor-v1',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
@@ -1028,7 +1067,7 @@ export default {
         agents,
         tools: { count: toolInventory.length, migrated: toolInventory.filter(t => t.migration === 'worker_native').length, partial: toolInventory.filter(t => t.migration === 'worker_partial').length, pending: toolInventory.filter(t => t.migration === 'not_migrated_to_worker').length, inventory: toolInventory },
         security: { guest_chat_captcha_required: false, signup_signin_captcha: 'frontend_flow_not_yet_migrated', rate_limits: 'backend policy must be ported and verified' },
-        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_and_business_read_only_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v2', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'worker_serper_tavily_fallback_and_webpage_preview', spotlight: 'worker_multi_provider_search', payments: 'pending', email: 'pending' }
+        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_and_business_read_only_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v2', voice: 'cloudflare_workers_ai_whisper_and_aura2', media: 'suspended', image_generation: 'suspended', image_lookup: 'worker_serper_tavily_fallback_and_webpage_preview', spotlight: 'worker_multi_provider_search', payments: 'pending', email: 'pending' }
       });
     }
 
@@ -1053,6 +1092,17 @@ export default {
       } catch (error) {
         return reply(400, { ok: false, tool, error: error.publicMessage || 'The tool could not complete this request.' });
       }
+    }
+
+    if (url.pathname === '/voice/stt' && request.method === 'POST') {
+      if (!okOrigin) return reply(403,{error:'This address only works from the Pelex site.'});
+      if (!(request.headers.get('Content-Type')||'').includes('application/json')) return reply(415,{error:'Unsupported content type.'});
+      return await workerVoiceTranscribe(request,env,reply);
+    }
+    if (url.pathname === '/voice/tts' && request.method === 'POST') {
+      if (!okOrigin) return reply(403,{error:'This address only works from the Pelex site.'});
+      if (!(request.headers.get('Content-Type')||'').includes('application/json')) return reply(415,{error:'Unsupported content type.'});
+      return await workerVoiceSpeak(request,env);
     }
 
     if (url.pathname === '/chat' || url.pathname === '/chat/stream') {
