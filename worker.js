@@ -318,36 +318,42 @@ function multimodalUserContent(text,images) {
   if(!urls.length)return text;
   return [{type:'text',text:text||'Please analyse the attached image(s).'},...urls.map(url=>({type:'image_url',image_url:{url,detail:'high'}}))];
 }
-async function requestChatModel(env,messages,task) {
+async function requestChatModel(env,messages,task,toolSpecs) {
   const candidates=providerCandidates(env,task||'general');
   if(!candidates.length)throw new Error('No configured model provider is available for this request.');
   let last;
   for(const p of candidates){
     try{
+      if(p.kind==='anthropic'&&toolSpecs&&toolSpecs.length)continue;
       let response;
       if(p.kind==='anthropic'){
         const a=anthropicMessages(messages);
         response=await fetch(p.url,{method:'POST',headers:{'x-api-key':p.key,'anthropic-version':env.ANTHROPIC_VERSION||'2023-06-01','Content-Type':'application/json'},body:JSON.stringify({model:p.model,max_tokens:1800,system:a.system,messages:a.messages}),signal:AbortSignal.timeout(45000)});
       }else{
-        response=await fetch(p.url,{method:'POST',headers:{Authorization:'Bearer '+p.key,'Content-Type':'application/json',...p.extra},body:JSON.stringify({model:p.model,messages,temperature:0.6,max_tokens:p.id==='groq'?1000:1800}),signal:AbortSignal.timeout(45000)});
+        const payload={model:p.model,messages,temperature:0.6,max_tokens:p.id==='groq'?1400:1800};
+        if(toolSpecs&&toolSpecs.length){payload.tools=toolSpecs;payload.tool_choice='auto';}
+        response=await fetch(p.url,{method:'POST',headers:{Authorization:'Bearer '+p.key,'Content-Type':'application/json',...p.extra},body:JSON.stringify(payload),signal:AbortSignal.timeout(45000)});
       }
       const data=await response.json().catch(()=>({}));
-      if(!response.ok){
-        last=new Error(p.name+' returned '+response.status);
-        // Authentication/billing failures disable this provider for this turn;
-        // invalid model IDs move to the next configured model/provider.
-        if([401,402,403].includes(response.status))break;
-        continue;
-      }
-      const answer=p.kind==='anthropic'
-        ?(Array.isArray(data.content)?data.content.filter(x=>x.type==='text').map(x=>x.text).join('\n'):'')
-        :(data&&data.choices&&data.choices[0]&&data.choices[0].message&&data.choices[0].message.content);
-      if(typeof answer==='string'&&answer.trim())return answer.trim();
+      if(!response.ok){last=new Error(p.name+' returned '+response.status);if([401,402,403].includes(response.status))break;continue;}
+      const message=p.kind==='anthropic'
+        ?{content:Array.isArray(data.content)?data.content.filter(x=>x.type==='text').map(x=>x.text).join('\n'):'',tool_calls:[]}
+        :(data&&data.choices&&data.choices[0]&&data.choices[0].message||{});
+      if(Array.isArray(message.tool_calls)&&message.tool_calls.length)return{content:typeof message.content==='string'?message.content:'',toolCalls:message.tool_calls};
+      if(typeof message.content==='string'&&message.content.trim())return{content:message.content.trim(),toolCalls:[]};
       last=new Error(p.name+' returned an empty answer');
     }catch(e){last=e;}
   }
   throw last||new Error('Every configured model failed.');
 }
+const WORKER_TOOL_SCHEMAS = {
+ read_website:{url:{type:'string'}},get_time:{timezone:{type:'string'}},calculator:{expression:{type:'string'}},get_weather:{location:{type:'string'}},wikipedia:{query:{type:'string'}},convert_currency:{amount:{type:'number'},from:{type:'string'},to:{type:'string'}},crypto_price:{coin:{type:'string'}},define_word:{word:{type:'string'}},country_info:{country:{type:'string'}},web_search:{query:{type:'string'}},base64_text:{action:{type:'string',enum:['encode','decode']},text:{type:'string'}},chart_tool:{type:{type:'string',enum:['bar','line']},title:{type:'string'},labels:{type:'array',items:{type:'string'}},values:{type:'array',items:{type:'number'}}},convert_units:{value:{type:'number'},from:{type:'string'},to:{type:'string'}},create_file:{filename:{type:'string'},content:{type:'string'}},csv_tool:{action:{type:'string',enum:['read','clean','summary','sort','filter','deduplicate','export']},csv:{type:'string'},column:{type:'string'},value:{type:'string'},direction:{type:'string',enum:['asc','desc']}},document_generation:{title:{type:'string'},content:{type:'string'},filename:{type:'string'}},document_tool:{filename:{type:'string'},content:{type:'string'},format:{type:'string',enum:['txt','md','json','csv','html']}},find_image:{query:{type:'string'}},find_videos:{query:{type:'string'}},json_tool:{action:{type:'string',enum:['validate','pretty','compact']},json:{type:'string'}},public_holidays:{country_code:{type:'string'},year:{type:'integer'}},qr_code:{data:{type:'string'}},read_document:{text:{type:'string'},content:{type:'string'},mime:{type:'string'}},remote_jobs:{query:{type:'string'},role:{type:'string'}},satellite_view:{location:{type:'string'}},serper_search:{query:{type:'string'}},spotlight_catalog:{action:{type:'string',enum:['providers','search']},query:{type:'string'},provider:{type:'string'},pageToken:{type:'string'}},tavily_search:{query:{type:'string'}}
+};
+const WORKER_TOOL_DESCRIPTIONS = {
+ read_website:'Read a public HTTPS webpage.',get_time:'Get local time in an IANA time zone.',calculator:'Safely calculate arithmetic.',get_weather:'Get current weather and a five-day forecast.',wikipedia:'Find a Wikipedia article.',convert_currency:'Convert currencies using reference rates.',crypto_price:'Get current crypto prices.',define_word:'Look up an English dictionary definition.',country_info:'Get country facts.',web_search:'Search the web for current information.',base64_text:'Encode or decode plain UTF-8 text.',chart_tool:'Create an SVG chart from supplied data.',convert_units:'Convert units.',create_file:'Create a text-based file payload.',csv_tool:'Process CSV data.',document_generation:'Generate a PDF payload.',document_tool:'Create a text, Markdown, JSON, CSV or HTML document payload.',find_image:'Search for existing online images, not generated images.',find_videos:'Search YouTube videos.',json_tool:'Validate or format JSON.',public_holidays:'Look up public holidays.',qr_code:'Create a QR code URL; never encode secrets.',read_document:'Process supplied extracted text; PDF and Office OCR are not available.',remote_jobs:'Search for remote job openings.',satellite_view:'Return satellite map links.',serper_search:'Search the web with Serper.',spotlight_catalog:'Find video sources; YouTube currently supported.',tavily_search:'Search the web with configured providers.'
+};
+function workerToolSpecs(){return [...WORKER_NATIVE_TOOLS].filter(n=>n!=='project_tool').map(name=>({type:'function',function:{name,description:WORKER_TOOL_DESCRIPTIONS[name]||name,parameters:{type:'object',properties:WORKER_TOOL_SCHEMAS[name]||{},required:[],additionalProperties:false}}}));}
+
 function sseResponse(output,steps,cors={}) {
   const body='event: text\ndata: '+JSON.stringify({output})+'\n\nevent: done\ndata: '+JSON.stringify({steps})+'\n\n';
   return new Response(body,{status:200,headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no',...cors}});
@@ -392,12 +398,33 @@ async function handleNativeChat(request,env,reply,stream) {
   const userContent=multimodalUserContent(text,attachedImages);
   const messages=[{role:'system',content:system},...history,{role:'user',content:userContent}];
   try{
-    const output=await requestChatModel(env,messages,attachedImages.length?'vision':task);
+    const steps=[];
+    let output='';
+    if(!attachedImages.length){
+      const toolSpecs=workerToolSpecs();
+      for(let turn=0;turn<5;turn++){
+        const modelResult=await requestChatModel(env,messages,task,toolSpecs);
+        if(!modelResult.toolCalls||!modelResult.toolCalls.length){output=modelResult.content;break;}
+        messages.push({role:'assistant',content:modelResult.content||null,tool_calls:modelResult.toolCalls});
+        for(const call of modelResult.toolCalls.slice(0,6)){
+          const name=call.function&&call.function.name||'';
+          let args={};try{args=JSON.parse(call.function&&call.function.arguments||'{}');}catch(_){args={};}
+          let result;
+          try{result=await executeWorkerTool(name,args,env);steps.push({tool:name,status:'complete'});}
+          catch(error){result={error:error.publicMessage||'The tool could not complete this request.'};steps.push({tool:name,status:'failed'});}
+          messages.push({role:'tool',tool_call_id:call.id,name,content:JSON.stringify(result).slice(0,12000)});
+        }
+      }
+      if(!output)output='I could not complete the requested tool steps in this turn. Please try a more specific request.';
+    }else{
+      const modelResult=await requestChatModel(env,messages,'vision');
+      output=modelResult.content||'I could not read the attached image clearly.';
+    }
     if(who.kind==='user') {
       try { await saveChatMemory(env,who,sid,text,output); }
       catch(_) { return reply(503,{error:'Your reply was generated, but it could not be saved to your conversation memory. Please try again.'}); }
     }
-    return stream?sseResponse(output,[],{ 'Access-Control-Allow-Origin': request.headers.get('Origin') || '', 'Vary':'Origin', 'Access-Control-Allow-Methods':'GET, POST, OPTIONS', 'Access-Control-Allow-Headers':'Content-Type, Authorization' }):reply(200,{output,steps:[]});
+    return stream?sseResponse(output,steps,{ 'Access-Control-Allow-Origin': request.headers.get('Origin') || '', 'Vary':'Origin', 'Access-Control-Allow-Methods':'GET, POST, OPTIONS', 'Access-Control-Allow-Headers':'Content-Type, Authorization' }):reply(200,{output,steps});
   }catch(_){return reply(502,{error:'The agent could not reply right now. Please try again shortly.'});}
 }
 
