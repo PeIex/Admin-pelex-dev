@@ -767,6 +767,43 @@ function workerCsvParse(s){if(!s||!s.trim())return[];const rows=[];let row=[],ce
 function workerCsvString(rows){if(!rows.length)return'';const heads=[...new Set(rows.flatMap(Object.keys))],encv=v=>{const s=String(v??'');return/[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};return[heads.map(encv).join(','),...rows.map(r=>heads.map(h=>encv(r[h])).join(','))].join('\r\n');}
 function workerCsv(a){const rows=workerCsvParse(String(a.csv||''));if(!rows.length)return{rows:[],rowCount:0,message:'No CSV data was provided.'};let result=rows;const col=String(a.column||'');if(a.action==='clean'||a.action==='deduplicate'){const seen=new Set();result=rows.map(r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,String(v).trim()]))).filter(r=>{const k=JSON.stringify(r);if(seen.has(k))return false;seen.add(k);return true;});}else if(a.action==='sort'||a.action==='filter'){if(!col||!(col in rows[0]))throw workerToolError('The requested CSV column does not exist.');if(a.action==='sort')result=[...rows].sort((x,y)=>(a.direction==='desc'?-1:1)*String(x[col]??'').localeCompare(String(y[col]??''),undefined,{numeric:true}));else result=rows.filter(r=>String(r[col]??'').toLowerCase().includes(String(a.value??'').toLowerCase()));}else if(a.action==='summary'){return{rowCount:rows.length,columns:Object.keys(rows[0]),missingByColumn:Object.fromEntries(Object.keys(rows[0]).map(k=>[k,rows.filter(r=>!String(r[k]??'').trim()).length])),duplicateRows:rows.length-new Set(rows.map(JSON.stringify)).size};}else if(a.action==='export')return{csv:workerCsvString(rows),rowCount:rows.length};else if(a.action!=='read')throw workerToolError('Choose read, clean, summary, sort, filter, deduplicate or export.');return{action:a.action,rows:result,rowCount:result.length,csv:workerCsvString(result)};}
 function workerB64(bytes){let bin='';const a=new Uint8Array(bytes);for(let i=0;i<a.length;i+=0x8000)bin+=String.fromCharCode(...a.subarray(i,i+0x8000));return btoa(bin);}
+
+async function workerSaveFile(env,{name,mime,bytes,folder}){
+ const base=String(env.SUPABASE_URL||'').replace(/\/+$/,''),key=String(env.SUPABASE_SERVICE_ROLE_KEY||''),bucket=String(env.MEDIA_BUCKET||'pelex-media');
+ if(!base||!key)throw workerToolError('File storage is not configured on the Worker.');
+ if(!(bytes instanceof Uint8Array)||!bytes.length)throw workerToolError('The file is empty.');
+ if(bytes.length>8*1024*1024)throw workerToolError('The file exceeds the 8 MB limit.');
+ const safe=String(name||'file').replace(/[^A-Za-z0-9._-]/g,'_').slice(0,80)||'file';
+ const dir=folder==='images'?'images':'files';
+ const path=dir+'/'+Date.now()+'-'+workerB64(crypto.getRandomValues(new Uint8Array(12))).replace(/[+/=]/g,'')+'-'+safe;
+ const response=await fetch(base+'/storage/v1/object/'+encodeURIComponent(bucket)+'/'+path.split('/').map(encodeURIComponent).join('/'),{method:'POST',headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':mime||'application/octet-stream','x-upsert':'false'},body:bytes,signal:AbortSignal.timeout(25000)});
+ if(!response.ok)throw workerToolError('The file could not be saved to Pelex storage (HTTP '+response.status+').');
+ const secret=await guestSigningSecret(env);if(!secret)throw workerToolError('Secure file-link signing is not configured.');
+ const expires=Math.floor(Date.now()/1000)+172800;
+ const payload=path+'|'+safe+'|'+expires;
+ const hkey=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const signature=hex(await crypto.subtle.sign('HMAC',hkey,enc.encode(payload)));
+ const host=String(env.PUBLIC_WORKER_URL||'https://pelex-edge-shield.pelumiephraim9.workers.dev').replace(/\/+$/,'');
+ const query='?path='+encodeURIComponent(path)+'&name='+encodeURIComponent(safe)+'&expires='+expires+'&sig='+signature;
+ return {url:host+'/media/download'+query+'&view=1',downloadUrl:host+'/media/download'+query,expiresIn:172800,bytes:bytes.length};
+}
+async function workerMediaDownload(request,env){
+ const q=new URL(request.url).searchParams,path=q.get('path')||'',name=q.get('name')||'pelex-file',expires=Number(q.get('expires')||0),sig=q.get('sig')||'';
+ const now=Math.floor(Date.now()/1000);
+ if(!/^(images|files)\/[A-Za-z0-9._-]{1,220}$/.test(path)||!/^[A-Za-z0-9._-]{1,80}$/.test(name)||!Number.isInteger(expires)||expires<now||expires>now+172801)return new Response(JSON.stringify({error:'This download link has expired or is invalid.'}),{status:403,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+ const secret=await guestSigningSecret(env);if(!secret)return new Response('File signing unavailable',{status:503});
+ const hkey=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const expected=hex(await crypto.subtle.sign('HMAC',hkey,enc.encode(path+'|'+name+'|'+expires)));
+ if(!/^[a-f0-9]{64}$/i.test(sig)||!sameText(expected,sig))return new Response('Invalid download link',{status:403});
+ const base=String(env.SUPABASE_URL||'').replace(/\/+$/,''),key=String(env.SUPABASE_SERVICE_ROLE_KEY||''),bucket=String(env.MEDIA_BUCKET||'pelex-media');
+ if(!base||!key)return new Response('File storage unavailable',{status:503});
+ const file=await fetch(base+'/storage/v1/object/'+encodeURIComponent(bucket)+'/'+path.split('/').map(encodeURIComponent).join('/'),{headers:{apikey:key,Authorization:'Bearer '+key},signal:AbortSignal.timeout(25000)});
+ if(!file.ok)return new Response('The saved file could not be retrieved.',{status:file.status===404?404:502});
+ const view=q.get('view')==='1',headers=new Headers({'Content-Type':file.headers.get('content-type')||'application/octet-stream','Content-Disposition':(view?'inline':'attachment')+'; filename="'+name.replace(/["\\]/g,'_')+'"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
+ if(view)headers.set('Content-Security-Policy',"sandbox; default-src 'self' data: https:; img-src * data:; style-src 'unsafe-inline' https:;");
+ return new Response(file.body,{status:200,headers});
+}
+
 function workerPdf(title,content){const clean=s=>String(s||'').replace(/[^\x20-\xFF]/g,'?').replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');const lines=(String(title||'')+'\n\n'+String(content||'')).split(/\r?\n/).flatMap(x=>{const out=[];let s=x;while(s.length>88){out.push(s.slice(0,88));s=s.slice(88);}out.push(s);return out;});const objs=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [4 0 R] /Count 1 >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];const stream=['BT','/F1 10 Tf','50 790 Td','13 TL',...lines.slice(0,52).flatMap(x=>['('+clean(x)+') Tj','T*']),'ET'].join('\n');objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>','<< /Length '+stream.length+' >>\nstream\n'+stream+'\nendstream');let pdf='%PDF-1.4\n';const offsets=[0];for(let i=0;i<objs.length;i++){offsets.push(pdf.length);pdf+=(i+1)+' 0 obj\n'+objs[i]+'\nendobj\n';}const x=pdf.length;pdf+='xref\n0 6\n0000000000 65535 f \n'+offsets.slice(1).map(v=>String(v).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+x+'\n%%EOF';return new TextEncoder().encode(pdf);}
 async function workerExecute(env,name,a){
  if(name==='base64_text')return workerToolBase64(a);
@@ -789,8 +826,8 @@ async function workerExecute(env,name,a){
  if(name==='remote_jobs'){const q=String(a.query||a.role||'').trim();if(!q)throw workerToolError('Provide a job title or skill.');return workerSearch(env,{query:q+' remote jobs hiring'},'web');}
  if(name==='csv_tool')return workerCsv(a);
  if(name==='qr_code'){const d=String(a.data||'').trim();if(!d||d.length>500)throw workerToolError('Provide QR content up to 500 characters.');return{imageUrl:'https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=10&data='+encodeURIComponent(d),warning:'Do not encode passwords or confidential information.'};}
- if(name==='create_file'||name==='document_tool'){const ext=name==='document_tool'?String(a.format||'txt').toLowerCase():String(a.filename||'notes.txt').split('.').pop().toLowerCase();const allowed={txt:'text/plain',md:'text/markdown',json:'application/json',csv:'text/csv',tsv:'text/tab-separated-values',html:'text/html',xml:'application/xml',yml:'text/yaml',log:'text/plain'};if(!allowed[ext])throw workerToolError('This Worker export currently supports text, Markdown, JSON, CSV, TSV, HTML, XML, YAML and log files.');const content=String(a.content??'');if(!content||content.length>1000000)throw workerToolError('Provide non-empty file content up to 1 MB.');if(ext==='json'){try{JSON.parse(content);}catch(_){throw workerToolError('The content is not valid JSON.');}}return{filename:name==='document_tool'?String(a.filename||'document')+'.'+ext:String(a.filename),mime:allowed[ext],encoding:'base64',content:workerB64(new TextEncoder().encode(content)),bytes:new TextEncoder().encode(content).length,delivery:'base64 payload; persistent file storage is not configured on this Worker.'};}
- if(name==='document_generation'){const content=String(a.content||'').trim();if(!content||content.length>50000)throw workerToolError('Provide PDF content up to 50,000 characters.');const bytes=workerPdf(a.title,content);return{filename:String(a.filename||'pelex-document.pdf'),mime:'application/pdf',encoding:'base64',content:workerB64(bytes),bytes:bytes.length,delivery:'base64 payload; persistent file storage is not configured on this Worker.'};}
+ if(name==='create_file'||name==='document_tool'){const ext=name==='document_tool'?String(a.format||'txt').toLowerCase():String(a.filename||'notes.txt').split('.').pop().toLowerCase();const allowed={txt:'text/plain',md:'text/markdown',json:'application/json',csv:'text/csv',tsv:'text/tab-separated-values',html:'text/html',xml:'application/xml',yml:'text/yaml',log:'text/plain'};if(!allowed[ext])throw workerToolError('This Worker export supports TXT, Markdown, JSON, CSV, TSV, HTML, XML, YAML and log files.');const content=String(a.content??'');if(!content||content.length>1000000)throw workerToolError('Provide non-empty file content up to 1 MB.');if(ext==='json'){try{JSON.parse(content);}catch(_){throw workerToolError('The content is not valid JSON.');}}const filename=name==='document_tool'?String(a.filename||'document').replace(/\.[^.]+$/,'')+'.'+ext:String(a.filename);const bytes=enc.encode(content);const saved=await workerSaveFile(env,{name:filename,mime:allowed[ext],bytes,folder:'files'});return{text:'The file has been saved securely and is available for 48 hours.',markdown:'[Preview '+filename+']('+saved.url+')\n\n[Download '+filename+']('+saved.downloadUrl+')',...saved};}
+ if(name==='document_generation'){const content=String(a.content||'').trim();if(!content||content.length>50000)throw workerToolError('Provide PDF content up to 50,000 characters.');const bytes=workerPdf(a.title,content);const filename=String(a.filename||'pelex-document.pdf').replace(/[^A-Za-z0-9._-]/g,'_');const saved=await workerSaveFile(env,{name:filename.toLowerCase().endsWith('.pdf')?filename:filename+'.pdf',mime:'application/pdf',bytes,folder:'files'});return{text:'The PDF has been generated and saved securely for 48 hours.',markdown:'[Preview '+filename+']('+saved.url+')\n\n[Download '+filename+']('+saved.downloadUrl+')',...saved};}
  if(name==='chart_tool'){const labels=a.labels,values=a.values;if(!Array.isArray(labels)||!Array.isArray(values)||!labels.length||labels.length!==values.length||labels.length>40||values.some(v=>!Number.isFinite(Number(v))))throw workerToolError('Provide 1–40 matching labels and numeric values.');const svg='<svg xmlns="http://www.w3.org/2000/svg" width="900" height="500"><title>'+String(a.title||'Pelex chart').replace(/[<>&"]/g,'')+'</title><rect width="100%" height="100%" fill="white"/><text x="450" y="35" text-anchor="middle" font-size="22">'+String(a.title||'Chart').replace(/[<>&"]/g,'')+'</text>'+values.map((v,i)=>'<rect x="'+(70+i*800/values.length)+'" y="'+(420-Number(v))+'" width="'+Math.max(5,600/values.length)+'" height="'+Math.max(1,Number(v))+'" fill="#2563eb"/><text x="'+(75+i*800/values.length)+'" y="455" font-size="12">'+String(labels[i]).replace(/[<>&"]/g,'')+'</text>').join('')+'</svg>';return{mime:'image/svg+xml',encoding:'base64',content:workerB64(new TextEncoder().encode(svg)),delivery:'SVG payload; persistent file storage is not configured on this Worker.'};}
  if(name==='read_document'){const content=String(a.text||a.content||'');const type=String(a.mime||a.type||'text/plain');if(!content)throw workerToolError('Provide extracted document text or a text-based file payload.');if(type.includes('pdf')||type.includes('officedocument'))throw workerToolError('PDF and Office OCR/parser libraries have not yet been ported to the Worker runtime. Text, CSV and JSON content can be processed.');return content.slice(0,50000);}
  if(name==='satellite_view'){const q=String(a.location||a.query||'').trim();if(!q)throw workerToolError('Provide a location to view.');return{satelliteUrl:'https://www.google.com/maps/@?api=1&map_action=map&basemap=satellite&query='+encodeURIComponent(q),earthUrl:'https://earth.google.com/web/search/'+encodeURIComponent(q),note:'Opens a satellite map; this tool does not download imagery.'};}
@@ -923,7 +960,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-business-readonly-v1',
+        worker_build: 'pelex-edge-shield-business-files-v1',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
@@ -935,6 +972,8 @@ export default {
       });
     }
 
+
+    if (url.pathname === '/media/download' && request.method === 'GET') { try { return await workerMediaDownload(request,env); } catch (_) { return new Response('The saved file could not be retrieved.',{status:502}); } }
 
     if (url.pathname === '/tools/execute') {
       if (!okOrigin) return reply(403, { error: 'This address only works from the Pelex site.' });
