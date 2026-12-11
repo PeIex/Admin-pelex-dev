@@ -30,8 +30,12 @@ const enc = new TextEncoder();
 // checks when an existing deployment uses a project/API URL binding name.
 function supabaseBase(env) {
   const raw = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || env.SUPABASE_API_URL || env.SUPABASE_ENDPOINT || '';
-  const value = String(raw).trim().replace(/\\/+$/, '');
-  return /^https:\/\/[a-z0-9-]+\\.supabase\\.co$/i.test(value) ? value : '';
+  try {
+    const parsed = new URL(String(raw).trim());
+    return parsed.protocol === 'https:' && parsed.hostname.toLowerCase().endsWith('.supabase.co')
+      ? parsed.origin.replace(/\/+$/, '')
+      : '';
+  } catch (_) { return ''; }
 }
 function sbOn(env) {
   return !!(supabaseBase(env) && (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY));
