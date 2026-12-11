@@ -64,7 +64,7 @@ function base64url(bytes) {
 }
 async function guestSigningSecret(env) {
   if (env.SIGNING_SECRET) return String(env.SIGNING_SECRET);
-  const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = supabaseServiceKey(env);
   if (serviceKey) {
     const digest = await crypto.subtle.digest('SHA-256', enc.encode('pelex-media-signing:' + serviceKey));
     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -118,7 +118,7 @@ function fromFlutterwave(evt) {
 async function saveToLedger(env, token, provider, p, raw) {
   const r = await fetch(`${supabaseBase(env)}/rest/v1/rpc/ingest_payment`, {
     method: 'POST',
-    headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY, 'Content-Type': 'application/json' },
+    headers: { apikey: supabaseServiceKey(env), Authorization: 'Bearer ' + supabaseServiceKey(env), 'Content-Type': 'application/json' },
     body: JSON.stringify({ p_token: token, p_provider: provider, p_event_id: p.event_id, p_event_type: p.event_type, p_amount: p.amount,
       p_currency: p.currency, p_customer: p.customer, p_paid_at: p.paid_at, p_raw: raw })
   });
