@@ -805,6 +805,42 @@ async function workerMediaDownload(request,env){
 }
 
 function workerPdf(title,content){const clean=s=>String(s||'').replace(/[^\x20-\xFF]/g,'?').replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');const lines=(String(title||'')+'\n\n'+String(content||'')).split(/\r?\n/).flatMap(x=>{const out=[];let s=x;while(s.length>88){out.push(s.slice(0,88));s=s.slice(88);}out.push(s);return out;});const objs=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [4 0 R] /Count 1 >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];const stream=['BT','/F1 10 Tf','50 790 Td','13 TL',...lines.slice(0,52).flatMap(x=>['('+clean(x)+') Tj','T*']),'ET'].join('\n');objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>','<< /Length '+stream.length+' >>\nstream\n'+stream+'\nendstream');let pdf='%PDF-1.4\n';const offsets=[0];for(let i=0;i<objs.length;i++){offsets.push(pdf.length);pdf+=(i+1)+' 0 obj\n'+objs[i]+'\nendobj\n';}const x=pdf.length;pdf+='xref\n0 6\n0000000000 65535 f \n'+offsets.slice(1).map(v=>String(v).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+x+'\n%%EOF';return new TextEncoder().encode(pdf);}
+
+async function workerSpotlight(env,a){
+ const action=a.action==='providers'?'providers':'search';
+ const providers={
+  youtube:!!env.YOUTUBE_API_KEY,
+  vimeo:!!env.VIMEO_ACCESS_TOKEN,
+  pixabay:!!env.PIXABAY_API_KEY,
+  internet_archive:true,
+  peertube:true
+ };
+ if(action==='providers')return {providers:Object.entries(providers).filter(([,ready])=>ready).map(([id])=>({id,name:id.replace(/_/g,' '),connected:true}))};
+ const provider=String(a.provider||'youtube').toLowerCase(),q=String(a.query||'').trim().slice(0,120),page=String(a.pageToken||'');
+ if(!providers[provider])throw workerToolError('That video source is not configured on this Worker.');
+ if(q.length<2)throw workerToolError('Enter a video search with at least two characters.');
+ const req=async(url,options={})=>{const r=await fetch(url,{...options,signal:AbortSignal.timeout(15000)});if(!r.ok)throw workerToolError('The selected video source returned HTTP '+r.status+'.');return r.json();};
+ if(provider==='youtube'){
+  const u='https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=10&q='+encodeURIComponent(q)+'&key='+encodeURIComponent(env.YOUTUBE_API_KEY)+(page?'&pageToken='+encodeURIComponent(page):'');
+  const j=await req(u);return {provider,videos:(j.items||[]).map(x=>({id:x.id.videoId,title:x.snippet.title,channel:x.snippet.channelTitle,published:x.snippet.publishedAt,thumbnail:x.snippet.thumbnails?.high?.url||'',url:'https://www.youtube.com/watch?v='+x.id.videoId,embedUrl:'https://www.youtube-nocookie.com/embed/'+x.id.videoId,playback:{embed:true,controls:true}})),nextPageToken:j.nextPageToken||null};
+ }
+ if(provider==='vimeo'){
+  const u=new URL('https://api.vimeo.com/videos');u.searchParams.set('query',q);u.searchParams.set('per_page','20');u.searchParams.set('sort','relevant');if(page)u.searchParams.set('page',page);
+  const j=await req(u,{headers:{Authorization:'Bearer '+env.VIMEO_ACCESS_TOKEN,Accept:'application/vnd.vimeo.*+json;version=3.4'}});
+  return {provider,videos:(j.data||[]).map(v=>({id:v.uri,title:v.name,channel:v.user?.name||'',thumbnail:v.pictures?.sizes?.slice(-1)[0]?.link||'',url:v.link,embedUrl:'https://player.vimeo.com/video/'+String(v.uri).split('/').pop(),duration:v.duration||null,published:v.created_time||null,playback:{embed:!!v.embed?.html,controls:true}})),nextPageToken:j.paging?.next?String((Number(page)||1)+1):null};
+ }
+ if(provider==='pixabay'){
+  const u=new URL('https://pixabay.com/api/videos/');u.searchParams.set('key',env.PIXABAY_API_KEY);u.searchParams.set('q',q);u.searchParams.set('per_page','20');u.searchParams.set('page',String(Math.max(1,Number(page)||1)));
+  const j=await req(u);return {provider,videos:(j.hits||[]).map(v=>{const f=v.videos?.large||v.videos?.medium||v.videos?.small;return{id:String(v.id),title:'Pixabay video',channel:v.user,thumbnail:v.picture,url:'https://pixabay.com/videos/id-'+v.id+'/',embedUrl:f?.url||'',duration:v.duration,playback:{embed:!!f,controls:!!f}}}),nextPageToken:(Number(page)||1)*20<(j.totalHits||0)?String((Number(page)||1)+1):null};
+ }
+ if(provider==='internet_archive'){
+  const u=new URL('https://archive.org/advancedsearch.php');u.searchParams.set('q','mediatype:movies AND ('+q.replace(/[^\w\s-]/g,' ').trim()+')');u.searchParams.set('fl[]','identifier,title,creator,date');u.searchParams.set('rows','20');u.searchParams.set('page',String(Math.max(1,Number(page)||1)));u.searchParams.set('output','json');
+  const j=await req(u);return {provider,videos:(j.response?.docs||[]).map(v=>({id:v.identifier,title:v.title,channel:Array.isArray(v.creator)?v.creator.join(', '):v.creator||'',thumbnail:'https://archive.org/services/img/'+encodeURIComponent(v.identifier),url:'https://archive.org/details/'+encodeURIComponent(v.identifier),embedUrl:'https://archive.org/embed/'+encodeURIComponent(v.identifier),published:v.date||null,playback:{embed:true,controls:true}})),nextPageToken:(Number(page)||1)*20<(j.response?.numFound||0)?String((Number(page)||1)+1):null};
+ }
+ const offset=Math.max(0,Number(page)||0),u=new URL('https://sepiasearch.org/api/v1/search/videos');u.searchParams.set('search',q);u.searchParams.set('count','10');u.searchParams.set('start',String(offset));u.searchParams.set('sort','-match');u.searchParams.set('nsfw','false');
+ const j=await req(u);return {provider,videos:(j.data||[]).map(v=>{const id=v.uuid||v.shortUUID||v.id;let origin='';try{origin=new URL(v.url).origin;}catch(_){const host=v.channel?.host||v.channel?.account?.host;if(host)origin='https://'+host;}return{id:String(id),title:v.name||v.title,channel:v.channel?.displayName||v.channel?.name||'',thumbnail:v.thumbnailPath?new URL(v.thumbnailPath,origin).href:v.thumbnailUrl||'',url:v.url||origin+'/videos/watch/'+encodeURIComponent(id),embedUrl:origin+'/videos/embed/'+encodeURIComponent(id),playback:{embed:true,controls:true}};}).filter(v=>v.id&&v.url),nextPageToken:offset+10<(Number(j.total)||0)?String(offset+10):null};
+}
+
 async function workerExecute(env,name,a){
  if(name==='base64_text')return workerToolBase64(a);
  if(name==='convert_units')return workerConvertUnits(a);
@@ -823,6 +859,7 @@ async function workerExecute(env,name,a){
  if(name==='web_search'||name==='tavily_search'||name==='serper_search')return workerSearch(env,a,'web');
  if(name==='find_image')return workerSearch(env,a,'images');
  if(name==='find_videos')return workerSearch(env,a,'videos');
+ if(name==='spotlight_catalog')return workerSpotlight(env,a);
  if(name==='remote_jobs'){const q=String(a.query||a.role||'').trim();if(!q)throw workerToolError('Provide a job title or skill.');return workerSearch(env,{query:q+' remote jobs hiring'},'web');}
  if(name==='csv_tool')return workerCsv(a);
  if(name==='qr_code'){const d=String(a.data||'').trim();if(!d||d.length>500)throw workerToolError('Provide QR content up to 500 characters.');return{imageUrl:'https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=10&data='+encodeURIComponent(d),warning:'Do not encode passwords or confidential information.'};}
@@ -960,7 +997,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-business-files-v1',
+        worker_build: 'pelex-edge-shield-business-files-spotlight-v1',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
@@ -968,7 +1005,7 @@ export default {
         agents,
         tools: { count: toolInventory.length, migrated: toolInventory.filter(t => t.migration === 'worker_native').length, partial: toolInventory.filter(t => t.migration === 'worker_partial').length, pending: toolInventory.filter(t => t.migration === 'not_migrated_to_worker').length, inventory: toolInventory },
         security: { guest_chat_captcha_required: false, signup_signin_captcha: 'frontend_flow_not_yet_migrated', rate_limits: 'backend policy must be ported and verified' },
-        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_and_business_read_only_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v2', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
+        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_and_business_read_only_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v2', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'worker_multi_provider_search', payments: 'pending', email: 'pending' }
       });
     }
 
