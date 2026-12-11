@@ -770,11 +770,16 @@ async function workerPagePreview(a){
  const canonical=absolute(attr(canonicalTag,'href'))||u.href;
  const candidates=[];
  for(const key of ['og:image:secure_url','og:image','twitter:image','twitter:image:src']){const v=meta(key);if(v)candidates.push({url:absolute(v),alt:title,kind:key});}
- for(const m of html.matchAll(/<img\b[^>]*>/gi)){
-  const tag=m[0],raw=attr(tag,'src')||attr(tag,'data-src')||attr(tag,'data-lazy-src')||attr(tag,'data-original');
+ for(const m of html.matchAll(/<(?:img|source)\b[^>]*>/gi)){
+  const tag=m[0],raw=attr(tag,'src')||attr(tag,'data-src')||attr(tag,'data-lazy-src')||attr(tag,'data-original')||attr(tag,'data-image');
+  const srcset=attr(tag,'srcset')||attr(tag,'data-srcset');
   const width=Number(attr(tag,'width')||0),height=Number(attr(tag,'height')||0);
-  if(raw&&width!==1&&height!==1)candidates.push({url:absolute(raw),alt:decode(attr(tag,'alt')||title),kind:'page image'});
-  if(candidates.length>=14)break;
+  if(raw&&width!==1&&height!==1)candidates.push({url:absolute(raw),alt:decode(attr(tag,'alt')||title),kind:tag.toLowerCase().startsWith('<source')?'picture source':'page image'});
+  if(srcset){const first=srcset.split(',').map(x=>x.trim().split(/\s+/)[0]).filter(Boolean).pop();if(first)candidates.push({url:absolute(first),alt:decode(attr(tag,'alt')||title),kind:'responsive image'});}
+  if(candidates.length>=30)break;
+ }
+ for(const m of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)){
+  try{const data=JSON.parse(m[1]);const scan=(v)=>{if(!v||candidates.length>=40)return;if(Array.isArray(v)){v.forEach(scan);return;}if(typeof v==='object'){if(typeof v.image==='string')candidates.push({url:absolute(v.image),alt:title,kind:'structured page image'});else if(v.image&&typeof v.image.url==='string')candidates.push({url:absolute(v.image.url),alt:title,kind:'structured page image'});Object.values(v).forEach(scan);}};scan(data);}catch(_){}
  }
  const seen=new Set(),images=candidates.filter(x=>x.url&&!seen.has(x.url)&&seen.add(x.url)).slice(0,8);
  const iconTag=(html.match(/<link\b[^>]*rel\s*=\s*["'][^"']*icon[^"']*["'][^>]*>/i)||'');
@@ -909,7 +914,7 @@ async function workerVoiceTranscribe(request,env,reply){
  const audio=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)audio[i]=binary.charCodeAt(i);
  const language=String(body.language||'').slice(0,12);
  try{
-  const result=await env.AI.run('@cf/openai/whisper-large-v3-turbo',{audio:[...audio],task:'transcribe',...(language?{language}:{}),vad_filter:true});
+  const result=await env.AI.run('@cf/openai/whisper-large-v3-turbo',{audio:b64,task:'transcribe',...(language?{language}:{}),vad_filter:true});
   const transcript=String(result&& (result.text||(result.transcription_info&&result.transcription_info.text))||'').trim();
   if(!transcript)return reply(422,{error:'No speech could be recognized in that recording.'});
   return reply(200,{text:transcript,provider:'cloudflare-workers-ai',model:'@cf/openai/whisper-large-v3-turbo'});
@@ -926,7 +931,7 @@ async function workerVoiceSpeak(request,env){
  const requested=String(body.voice||'female').toLowerCase();
  const speaker=requested==='male'?'zeus':'luna';
  try{
-  const audio=await env.AI.run('@cf/deepgram/aura-2-en',{text,speaker,encoding:'mp3'});
+  const audio=await env.AI.run('@cf/deepgram/aura-2-en',{text,speaker,encoding:'mp3'},{returnRawResponse:true});
   if(audio instanceof Response)return new Response(audio.body,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
   const stream=audio&&audio.audio?audio.audio:audio;
   if(stream instanceof ReadableStream)return new Response(stream,{status:200,headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Pelex-Voice':'cloudflare-workers-ai'}});
