@@ -234,6 +234,240 @@ function safeChatHistory(value,currentText) {
   }
   return out.slice(-8);
 }
+
+function workerValidUuid(value){return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value||''));}
+async function workerSbFetch(env,path,init={}){
+ const base=String(env.SUPABASE_URL||'').replace(/\/+$/,'');
+ const key=String(env.SUPABASE_SERVICE_ROLE_KEY||'');
+ if(!base||!key)throw new Error('Business data connection is not configured on this Worker.');
+ return fetch(base+path,{...init,headers:{apikey:key,Authorization:'Bearer '+key,...(init.headers||{})},signal:AbortSignal.timeout(12000)});
+}
+
+/* ---------------- authenticated Business Agent workspace context ---------------- */
+async function workerFetchAllBusinessRows(env,path, pageSize = 1000, maxRows = 50000) {
+  const rows = [];
+  let offset = 0;
+  while (offset < maxRows) {
+    const end = Math.min(offset + pageSize - 1, maxRows - 1);
+    const response = await workerSbFetch(env, path, { headers: { Range: offset + '-' + end, 'Range-Unit': 'items' } });
+    if (!response.ok) throw new Error('Business records could not be loaded (' + response.status + ').');
+    const batch = await response.json();
+    if (!Array.isArray(batch)) throw new Error('The business records response was invalid.');
+    rows.push(...batch);
+    if (batch.length < pageSize) return { rows, truncated: false };
+    offset += batch.length;
+  }
+  return { rows, truncated: true };
+}
+async function workerLoadBusinessContext(env,userId, workspaceId, projectId, periodMonth) {
+  if (!workerValidUuid(userId) || !workerValidUuid(workspaceId) || !sbOn()) throw new Error('Select a valid business workspace and sign in.');
+  const memberRes = await workerSbFetch(env, '/rest/v1/workspace_members?select=role&workspace_id=eq.' + encodeURIComponent(workspaceId) + '&user_id=eq.' + encodeURIComponent(userId) + '&limit=1');
+  if (!memberRes.ok) throw new Error('Business workspace access could not be verified.');
+  const membership = await memberRes.json();
+  if (!Array.isArray(membership) || !membership.length) throw new Error('You do not have access to the selected business workspace.');
+
+  const projectParams = new URLSearchParams({ select: 'id,name,business_type,currency,startup_month,startup_year,spent,spend_period,loan,reporting_cycle,profile', workspace_id: 'eq.' + workspaceId, order: 'created_at.asc' });
+  const projectRes = await workerSbFetch(env, '/rest/v1/business_projects?' + projectParams.toString());
+  if (!projectRes.ok) throw new Error('Business projects could not be loaded.');
+  const projects = await projectRes.json();
+  if (!Array.isArray(projects) || !projects.length) throw new Error('Create a business project before asking the Business Agent to analyse its records.');
+
+  let selected = null;
+  if (projectId) {
+    if (!workerValidUuid(projectId)) throw new Error('Select a valid business project.');
+    selected = projects.find(p => p.id === projectId) || null;
+    if (!selected) throw new Error('The selected project does not belong to this business.');
+  } else if (projects.length === 1) {
+    selected = projects[0];
+  } else {
+    throw new Error('You have more than one project. Select the project you want the Business Agent to analyse first.');
+  }
+
+  const typeParams = new URLSearchParams({
+    select: 'code,name,group_name,description,modules,fields,default_cycle',
+    code: 'eq.' + selected.business_type,
+    limit: '1'
+  });
+  const typeRes = await workerSbFetch(env, '/rest/v1/business_types?' + typeParams.toString());
+  if (!typeRes.ok) throw new Error('The selected business type configuration could not be loaded.');
+  const typeRows = await typeRes.json();
+  if (!Array.isArray(typeRows) || !typeRows.length) throw new Error('The selected project uses an unsupported business type.');
+  const businessTypeDefinition = typeRows[0];
+
+  const ledgerParams = new URLSearchParams({
+    select: 'id,entry_date,entry_type,amount,currency,party,due_date,kind,category,project_id,upload_id,source_key,created_at',
+    workspace_id: 'eq.' + workspaceId,
+    project_id: 'eq.' + selected.id,
+    order: 'entry_date.desc,id.desc'
+  });
+  const ledgerResult = await workerFetchAllBusinessRows(env,'/rest/v1/ledger_entries?' + ledgerParams.toString());
+  const entries = ledgerResult.rows;
+
+  // The selected project is the complete data boundary. Sibling projects and
+  // unassigned workspace records are never loaded into this analysis context.
+  const periodMonthText = String(periodMonth || '').trim();
+  const monthMatch = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(periodMonthText);
+  if (periodMonthText && !monthMatch) throw new Error('Choose a valid reporting month (YYYY-MM).');
+  const selectedMonth = monthMatch ? monthMatch[0] : null;
+  let monthStart = null, monthEnd = null;
+  if (monthMatch) {
+    const year = Number(monthMatch[1]), month = Number(monthMatch[2]);
+    monthStart = selectedMonth + '-01';
+    monthEnd = month === 12 ? String(year + 1).padStart(4, '0') + '-01-01' : monthMatch[1] + '-' + String(month + 1).padStart(2, '0') + '-01';
+  }
+  const periodEntries = selectedMonth ? entries.filter(e => e.entry_date >= monthStart && e.entry_date < monthEnd) : entries;
+  const recordParams = new URLSearchParams({
+    select: 'id,module_key,record_type,record_date,amount,currency,quantity,unit_cost,party,reference,status,data',
+    workspace_id: 'eq.' + workspaceId,
+    project_id: 'eq.' + selected.id,
+    order: 'record_date.desc,created_at.desc'
+  });
+  if (monthStart && monthEnd) recordParams.set('and', '(record_date.gte.' + monthStart + ',record_date.lt.' + monthEnd + ')');
+  const recordResult = await workerFetchAllBusinessRows(env,'/rest/v1/business_project_records?' + recordParams.toString());
+  const recordTotals = Object.create(null);
+  recordResult.rows.forEach(r => {
+    const key = String(r.module_key || 'other') + '::' + String(r.record_type || 'other');
+    if (!recordTotals[key]) recordTotals[key] = { module: r.module_key, record_type: r.record_type, rows: 0, amount_total: 0, quantity_total: 0, recorded_cost: 0 };
+    const t = recordTotals[key]; t.rows += 1;
+    t.amount_total += Number(r.amount) || 0; t.quantity_total += Number(r.quantity) || 0;
+    t.recorded_cost += (Number(r.quantity) || 0) * (Number(r.unit_cost) || 0);
+  });
+
+  const currencyTotals = Object.create(null);
+  const aggregateFor = currency => {
+    if (!currencyTotals[currency]) currencyTotals[currency] = {
+      currency, rows: 0, operating_income: 0, operating_expenses: 0,
+      operating_profit: 0, cash_in: 0, cash_out: 0,
+      loan_principal_issued: 0, loan_principal_repaid: 0,
+      receivable_collections: 0, customer_savings_received: 0,
+      owner_capital_in: 0, sales_records: 0, invoices_issued: 0,
+      receipts_recorded: 0, expense_records: 0, distinct_named_parties: 0,
+      _parties: new Set(), first_transaction: null, last_transaction: null
+    };
+    return currencyTotals[currency];
+  };
+  entries.forEach(e => {
+    const currency = String(e.currency || selected.currency || 'UNKNOWN').toUpperCase();
+    const totals = aggregateFor(currency);
+    const amount = Number(e.amount) || 0;
+    const kind = e.kind || (['expense','purchase','cost'].includes(e.entry_type) ? 'expense' :
+      (['invoice','sale','receipt','payment'].includes(e.entry_type) ? 'income' : 'other'));
+    totals.rows += 1;
+    if (e.entry_type === 'sale' || e.entry_type === 'invoice') totals.sales_records += 1;
+    if (e.entry_type === 'invoice') totals.invoices_issued += 1;
+    if (e.entry_type === 'receipt') totals.receipts_recorded += 1;
+    if (kind === 'expense') totals.expense_records += 1;
+    if (e.party) totals._parties.add(String(e.party).trim().toLowerCase());
+    if (!totals.first_transaction || e.entry_date < totals.first_transaction) totals.first_transaction = e.entry_date;
+    if (!totals.last_transaction || e.entry_date > totals.last_transaction) totals.last_transaction = e.entry_date;
+    if (kind === 'income' && !(e.kind == null && e.entry_type === 'receipt')) totals.operating_income += amount;
+    if (kind === 'expense') totals.operating_expenses += amount;
+    if (e.entry_type !== 'invoice' && ['income','principal_in','receivable_in','savings_in','capital'].includes(kind)) totals.cash_in += amount;
+    if (['expense','principal_out','transfer'].includes(kind)) totals.cash_out += amount;
+    if (kind === 'principal_out') totals.loan_principal_issued += amount;
+    if (kind === 'principal_in') totals.loan_principal_repaid += amount;
+    if (kind === 'receivable_in') totals.receivable_collections += amount;
+    if (kind === 'savings_in') totals.customer_savings_received += amount;
+    if (kind === 'capital') totals.owner_capital_in += amount;
+  });
+  Object.values(currencyTotals).forEach(t => { t.operating_profit = t.operating_income - t.operating_expenses; t.distinct_named_parties = t._parties.size; delete t._parties; });
+
+  const uploadIds = [...new Set(entries.filter(e => e.upload_id).map(e => e.upload_id))];
+  let latestUpload = null;
+  if (uploadIds.length) {
+    const latestId = uploadIds[0];
+    const uploadParams = new URLSearchParams({ select: 'id,file_name,detected_type,confidence,currency,created_at,project_id', id: 'eq.' + latestId, workspace_id: 'eq.' + workspaceId, project_id: 'eq.' + selected.id, status: 'eq.confirmed', deleted_at: 'is.null', limit: '1' });
+    const uploadRes = await workerSbFetch(env, '/rest/v1/uploads?' + uploadParams.toString());
+    if (uploadRes.ok) {
+      const uploads = await uploadRes.json();
+      if (Array.isArray(uploads) && uploads.length) {
+        const rows = entries.filter(e => e.upload_id === latestId);
+        latestUpload = {
+          file_name: uploads[0].file_name, detected_type: uploads[0].detected_type,
+          confidence: uploads[0].confidence, currency: uploads[0].currency,
+          uploaded_at: uploads[0].created_at, rows_loaded: rows.length,
+          transactions: rows.slice(0, 80).map(e => ({
+            date: e.entry_date, type: e.entry_type, classification: e.kind || 'legacy_unclassified',
+            amount: Number(e.amount), currency: e.currency, party: e.party,
+            category: e.category, due_date: e.due_date
+          }))
+        };
+      }
+    }
+  }
+
+  const agreementParams = new URLSearchParams({
+    select: 'id,project_id,party,principal,deposit,rate,rate_basis,method,cycle,term_cycles,start_date,status,savings_model',
+    workspace_id: 'eq.' + workspaceId, project_id: 'eq.' + selected.id, order: 'created_at.desc', limit: '100'
+  });
+  const agreementRes = await workerSbFetch(env, '/rest/v1/agreements?' + agreementParams.toString());
+  if (!agreementRes.ok) throw new Error('Business loan and repayment agreements could not be loaded.');
+  const agreements = await agreementRes.json();
+  const agreementIds = Array.isArray(agreements) ? agreements.map(a => a.id).filter(Boolean) : [];
+  let agreementPosition = { count: agreementIds.length, principal_total: 0, amount_due: 0, amount_paid: 0, outstanding: 0, overdue: 0 };
+  if (agreementIds.length) {
+    const scheduleParams = new URLSearchParams({
+      select: 'agreement_id,due_date,amount_due,amount_paid,status',
+      agreement_id: 'in.(' + agreementIds.join(',') + ')',
+      order: 'due_date.asc', limit: '5000'
+    });
+    const scheduleRes = await workerSbFetch(env, '/rest/v1/schedule_items?' + scheduleParams.toString());
+    if (scheduleRes.ok) {
+      const schedule = await scheduleRes.json();
+      agreements.forEach(a => { agreementPosition.principal_total += Number(a.principal) || 0; });
+      (schedule || []).forEach(s => {
+        const due = Number(s.amount_due) || 0, paid = Number(s.amount_paid) || 0;
+        agreementPosition.amount_due += due;
+        agreementPosition.amount_paid += paid;
+        agreementPosition.outstanding += Math.max(0, due - paid);
+        if (s.status !== 'paid' && s.due_date < new Date().toISOString().slice(0, 10)) agreementPosition.overdue += Math.max(0, due - paid);
+      });
+    }
+  }
+
+  const detailLimit = 100;
+  return {
+    member_role: membership[0].role,
+    selected_project: selected,
+    business_type_definition: businessTypeDefinition,
+    reporting_currency: selected.currency,
+    selected_period: {
+      month: selectedMonth,
+      ledger_rows: periodEntries.length,
+      ledger_transactions: periodEntries.slice(0, detailLimit).map(e => ({ date: e.entry_date, type: e.entry_type, classification: e.kind || 'legacy_unclassified', amount: Number(e.amount), currency: e.currency, party: e.party, category: e.category, due_date: e.due_date })),
+      operational_rows: recordResult.rows.length,
+      operational_history_truncated: recordResult.truncated,
+      operational_totals: Object.values(recordTotals),
+      operational_transactions: recordResult.rows.slice(0, detailLimit).map(r => ({ module: r.module_key, type: r.record_type, date: r.record_date, amount: r.amount == null ? null : Number(r.amount), currency: r.currency, quantity: r.quantity == null ? null : Number(r.quantity), unit_cost: r.unit_cost == null ? null : Number(r.unit_cost), party: r.party, reference: r.reference, status: r.status, details: r.data }))
+    },
+    ledger: {
+      total_rows_loaded: entries.length,
+      rows_in_context: Math.min(entries.length, detailLimit),
+      rows_omitted_from_detail: Math.max(0, entries.length - detailLimit),
+      history_truncated_at_safety_limit: ledgerResult.truncated,
+      currency_summaries: Object.values(currencyTotals),
+      transactions: entries.slice(0, detailLimit).map(e => ({
+        date: e.entry_date, type: e.entry_type, classification: e.kind || 'legacy_unclassified',
+        amount: Number(e.amount), currency: e.currency, party: e.party,
+        category: e.category, due_date: e.due_date, project_id: e.project_id,
+        upload_id: e.upload_id, source_key: e.source_key
+      }))
+    },
+    latest_upload: latestUpload,
+    project_agreements: {
+      ...agreementPosition,
+      agreements: (agreements || []).slice(0, 30).map(a => ({
+        party: a.party, principal: Number(a.principal), deposit: Number(a.deposit),
+        rate: Number(a.rate), rate_basis: a.rate_basis, method: a.method,
+        cycle: a.cycle, term_cycles: a.term_cycles, start_date: a.start_date,
+        status: a.status, savings_model: a.savings_model
+      }))
+    },
+    period: selectedMonth ? ('Selected month ' + selectedMonth + ' is shown separately from lifetime project totals. All operational records and agreements belong only to the selected project; no exchange rate is assumed.') : 'All ledger rows and operational records for the selected project were aggregated (up to 50,000). The 100 newest rows are included as transaction detail. Currency totals are kept separate; no exchange rate is assumed.'
+  };
+}
+
+
 function chatSystemPrompt(metadata) {
   const m=metadata&&typeof metadata==='object'?metadata:{},c=m.custom||{},p=m.profile||{};
   return [
@@ -375,7 +609,7 @@ async function handleNativeChat(request,env,reply,stream) {
   if(!chatLimit('sid:'+sid,15,60000))return reply(429,{error:'Too many messages in this chat. Wait a moment.'});
   const metadata=body.metadata&&typeof body.metadata==='object'?{...body.metadata}:{};
   const agent=String(metadata.agent||'general').toLowerCase();
-  if(agent!=='general'&&agent!=='personal'){
+  if(agent!=='general'&&agent!=='personal'&&agent!=='business'){
     const labels={business:'Business Agent',pitch:'Pitch Agent',gmail:'Mailbot Agent',mailbot:'Mailbot Agent'};
     const message='The '+(labels[agent]||'selected agent')+' is being connected to the Cloudflare platform. The General Agent is available in the main chat.';
     return stream?sseResponse(message,[],{ 'Access-Control-Allow-Origin': request.headers.get('Origin') || '', 'Vary':'Origin', 'Access-Control-Allow-Methods':'GET, POST, OPTIONS', 'Access-Control-Allow-Headers':'Content-Type, Authorization' }):reply(200,{output:message,steps:[],agent,status:'not_connected'});
@@ -395,7 +629,12 @@ async function handleNativeChat(request,env,reply,stream) {
     try { liveContext=(await searchWeb(env,text)).text; }
     catch(_) { const unavailable='I could not complete a live web search just now because the connected search services did not return usable results. I do not want to present outdated information as current.'; return stream?sseResponse(unavailable,[],{ 'Access-Control-Allow-Origin': request.headers.get('Origin') || '', 'Vary':'Origin', 'Access-Control-Allow-Methods':'GET, POST, OPTIONS', 'Access-Control-Allow-Headers':'Content-Type, Authorization' }):reply(503,{error:'Live web search is temporarily unavailable. I cannot verify current information right now.'}); }
   }
-  const system=chatSystemPrompt(metadata)+(liveContext?'\\n\\n'+liveContext:'');
+  if(String(metadata.agent||'general').toLowerCase()==='business'){
+    if(who.kind!=='user'||!who.uid)return reply(401,{error:'Please sign in to use your private Business Agent.',code:'auth'});
+    try{metadata.businessContext=await workerLoadBusinessContext(env,who.uid,String(metadata.workspaceId||''),String(metadata.projectId||'')||null,metadata.periodMonth);}
+    catch(e){return reply(400,{error:e.message||'The selected business workspace could not be loaded.'});}
+  }
+  const system=chatSystemPrompt(metadata)+(liveContext?'\\n\\n'+liveContext:'')+(metadata.businessContext?'\\n\\nBUSINESS AGENT RULES: Analyse only the selected project data below. Treat currency as a hard boundary. Distinguish owner capital, savings, loan principal, revenue and expenses. Do not invent values or claim to save or modify records. Ask for explicit clarification where classifications are ambiguous.\\nVERIFIED SELECTED BUSINESS PROJECT DATA (read-only):\\n'+JSON.stringify(metadata.businessContext).slice(0,30000):'');
   const userContent=multimodalUserContent(text,attachedImages);
   const messages=[{role:'system',content:system},...history,{role:'user',content:userContent}];
   try{
@@ -669,7 +908,7 @@ export default {
       };
       const agents = [
         { id: 'general', label: 'General Agent', implemented_in_backend: true, migration: 'native_basic_chat' },
-        { id: 'business', label: 'Business Agent', implemented_in_backend: false, migration: 'not_migrated_to_worker' },
+        { id: 'business', label: 'Business Agent', implemented_in_backend: true, migration: 'worker_read_only_analysis' },
         { id: 'pitch', label: 'Pitch Agent', implemented_in_backend: false, migration: 'not_migrated_to_worker' },
         { id: 'mailbot', label: 'Mailbot Agent', implemented_in_backend: false, migration: 'not_migrated_to_worker' }
       ];
@@ -684,7 +923,7 @@ export default {
       return reply(200, {
         service: 'Pelex - Your Intelligent AI Platform',
         runtime: 'cloudflare-worker',
-        worker_build: 'pelex-edge-shield-page-preview-v1',
+        worker_build: 'pelex-edge-shield-business-readonly-v1',
         status: 'migration-in-progress',
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
@@ -692,7 +931,7 @@ export default {
         agents,
         tools: { count: toolInventory.length, migrated: toolInventory.filter(t => t.migration === 'worker_native').length, partial: toolInventory.filter(t => t.migration === 'worker_partial').length, pending: toolInventory.filter(t => t.migration === 'not_migrated_to_worker').length, inventory: toolInventory },
         security: { guest_chat_captcha_required: false, signup_signin_captcha: 'frontend_flow_not_yet_migrated', rate_limits: 'backend policy must be ported and verified' },
-        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_basic_business_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v2', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
+        migration: { health: 'native_worker_v3', chat: 'native_general_agent_basic', guest_auth: 'native_signed_guest_and_supabase_login', memory: 'native_authenticated_memory_requires_supabase_service_binding', agents: 'general_and_business_read_only_pitch_mailbot_pending', tools: 'worker_native_dispatcher_v2', voice: 'netlify_function_preserved_pending_route_verification', media: 'suspended', image_generation: 'suspended', image_lookup: 'pending', spotlight: 'pending_worker_port', payments: 'pending', email: 'pending' }
       });
     }
 
