@@ -1011,7 +1011,7 @@ export default {
     const url = new URL(request.url);
     let healthPath = url.pathname;
     while (healthPath.length > 1 && healthPath.endsWith('/')) healthPath = healthPath.slice(0, -1);
-    const allowed = String(env.ALLOWED_ORIGINS || 'https://preview.pelex.tech')
+    const allowed = String(env.ALLOWED_ORIGINS || 'https://pelex-preview.pages.dev,https://preview.pelex.tech')
       .split(',').map(s => s.trim()).filter(Boolean);
     const origin = request.headers.get('Origin') || '';
     const okOrigin = allowed.includes(origin);
