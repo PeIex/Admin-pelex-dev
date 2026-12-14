@@ -548,7 +548,7 @@ function anthropicMessages(messages) {
   return {system,messages:converted};
 }
 function needsLiveSearch(query) {
-  return /\b(latest|current|currently|today|tonight|this week|this month|breaking|recent|news|update|updates|live|right now|as of|search (the )?web|look up|find online|what happened|who won|score|results today)\b/i.test(String(query||''));
+  return /\b(latest|current|currently|today|tonight|this week|this month|breaking|recent|news|update|updates|live|right now|as of|search (the )?web|look[ -]?up|lookup|find online|research|market price|price of|price for|xauusd|forex|exchange rate|gold price|silver price|stock price|share price|crypto price|what happened|who won|score|results today)\b/i.test(String(query||''));
 }
 async function searchWeb(env,query) {
   const q=String(query||'').trim().slice(0,500),tasks=[];
@@ -615,7 +615,27 @@ function sseResponse(output,steps,cors={}) {
   const body='event: text\ndata: '+JSON.stringify({output})+'\n\nevent: done\ndata: '+JSON.stringify({steps})+'\n\n';
   return new Response(body,{status:200,headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no',...cors}});
 }
-async function handleNativeChat(request,env,reply,stream) {
+async function streamNativeChat(request,env,reply,cors) {
+  const encStream=new TextEncoder();
+  const body=new ReadableStream({
+    start(controller) {
+      const send=(event,data)=>{try{controller.enqueue(encStream.encode('event: '+event+'\\ndata: '+JSON.stringify(data)+'\\n\\n'));}catch(_){}};
+      const onStep=label=>send('step',{label});
+      (async()=>{
+        try{
+          const response=await handleNativeChat(request,env,reply,false,onStep);
+          const data=await response.json().catch(()=>({}));
+          if(!response.ok)send('error',{error:data.error||'The agent could not reply right now.'});
+          else send('text',{output:data.output||''});
+          send('done',{steps:data.steps||[]});
+        }catch(error){send('error',{error:'The agent could not reply right now. Please try again shortly.'});}
+        finally{try{controller.close();}catch(_){}}
+      })();
+    }
+  });
+  return new Response(body,{status:200,headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no',...cors}});
+}
+async function handleNativeChat(request,env,reply,stream,onStep) {
   const ip=request.headers.get('CF-Connecting-IP')||'unknown';
   if(!chatLimit('ip:'+ip,30,60000))return reply(429,{error:'Too many messages. Wait a moment and try again.'});
   const who=await identifyChatUser(request,env);
@@ -648,7 +668,8 @@ async function handleNativeChat(request,env,reply,stream) {
   const task= /```|\b(code|function|bug|debug|script|html|css|javascript|typescript|python|react|node|sql|api|regex|compile|syntax)\b/i.test(text)?'coding':/\b(csv|json|spreadsheet|excel|dataset|statistic|average|median|forecast|analysis|chart|graph|budget)\b/i.test(text)?'data':'general';
   let liveContext='';
   if(needsLiveSearch(text)) {
-    try { liveContext=(await searchWeb(env,text)).text; }
+    if(onStep)onStep('Searching the internet');
+    try { liveContext=(await searchWeb(env,text)).text;if(onStep)onStep('Reviewing search results'); }
     catch(_) { const unavailable='I could not complete a live web search just now because the connected search services did not return usable results. I do not want to present outdated information as current.'; return stream?sseResponse(unavailable,[],{ 'Access-Control-Allow-Origin': request.headers.get('Origin') || '', 'Vary':'Origin', 'Access-Control-Allow-Methods':'GET, POST, OPTIONS', 'Access-Control-Allow-Headers':'Content-Type, Authorization' }):reply(503,{error:'Live web search is temporarily unavailable. I cannot verify current information right now.'}); }
   }
   if(String(metadata.agent||'general').toLowerCase()==='business'){
@@ -665,6 +686,7 @@ async function handleNativeChat(request,env,reply,stream) {
     if(!attachedImages.length){
       const toolSpecs=workerToolSpecs();
       for(let turn=0;turn<5;turn++){
+        if(onStep)onStep(turn===0?'Preparing your answer':'Refining the results');
         const modelResult=await requestChatModel(env,messages,task,toolSpecs);
         if(!modelResult.toolCalls||!modelResult.toolCalls.length){output=modelResult.content;break;}
         messages.push({role:'assistant',content:modelResult.content||null,tool_calls:modelResult.toolCalls});
@@ -672,6 +694,8 @@ async function handleNativeChat(request,env,reply,stream) {
           const name=call.function&&call.function.name||'';
           let args={};try{args=JSON.parse(call.function&&call.function.arguments||'{}');}catch(_){args={};}
           let result;
+          const labels={web_search:'Searching the internet',tavily_search:'Searching the internet',serper_search:'Searching the internet',find_image:'Finding images',find_videos:'Finding videos',read_website:'Reading the website',webpage_preview:'Retrieving webpage images',get_weather:'Checking the weather',wikipedia:'Looking up reference information',convert_currency:'Checking exchange rates',crypto_price:'Checking cryptocurrency prices',calculator:'Calculating the result'};
+          if(onStep)onStep(labels[name]||'Working on '+name.replace(/_/g,' '));
           try{result=await executeWorkerTool(name,args,env);steps.push({tool:name,status:'complete'});}
           catch(error){result={error:error.publicMessage||'The tool could not complete this request.'};steps.push({tool:name,status:'failed'});}
           messages.push({role:'tool',tool_call_id:call.id,name,content:JSON.stringify(result).slice(0,12000)});
@@ -687,7 +711,7 @@ async function handleNativeChat(request,env,reply,stream) {
       catch(_) { return reply(503,{error:'Your reply was generated, but it could not be saved to your conversation memory. Please try again.'}); }
     }
     return stream?sseResponse(output,steps,{ 'Access-Control-Allow-Origin': request.headers.get('Origin') || '', 'Vary':'Origin', 'Access-Control-Allow-Methods':'GET, POST, OPTIONS', 'Access-Control-Allow-Headers':'Content-Type, Authorization' }):reply(200,{output,steps});
-  }catch(_){return reply(502,{error:'The agent could not reply right now. Please try again shortly.'});}
+  }catch(error){log('native chat failed:',String(error&&error.message||error||'unknown error').slice(0,300));return reply(502,{error:'The agent could not reply right now. Please try again shortly.'});}
 }
 
 
@@ -1154,7 +1178,7 @@ export default {
       if (!okOrigin) return reply(403, { error: 'This address only works from the Pelex site.' });
       if (request.method !== 'POST') return reply(405, { error: 'Method not allowed.' });
       if (!(request.headers.get('Content-Type') || '').includes('application/json')) return reply(415, { error: 'Unsupported content type.' });
-      return await handleNativeChat(request, env, reply, url.pathname === '/chat/stream');
+      return url.pathname === '/chat/stream' ? await streamNativeChat(request,env,reply,cors) : await handleNativeChat(request,env,reply,false);
     }
 
     if (!env.ORIGIN_URL || !env.EDGE_SECRET) {
