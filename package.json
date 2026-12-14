@@ -18,6 +18,7 @@
     "tesseract.js": "^5.1.1"
   },
   "devDependencies": {
-    "pdfkit": "^0.16.0"
+    "pdfkit": "^0.16.0",
+    "esbuild": "^0.25.0"
   }
 }
