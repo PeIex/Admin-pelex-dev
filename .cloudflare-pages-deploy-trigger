@@ -1,0 +1,3 @@
+Preview deployment trigger
+Requested: 2026-12-13
+Purpose: trigger Cloudflare Pages build for preview-live after build configuration was corrected.
