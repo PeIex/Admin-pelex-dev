@@ -820,10 +820,18 @@ function workerCsvString(rows){if(!rows.length)return'';const heads=[...new Set(
 function workerCsv(a){const rows=workerCsvParse(String(a.csv||''));if(!rows.length)return{rows:[],rowCount:0,message:'No CSV data was provided.'};let result=rows;const col=String(a.column||'');if(a.action==='clean'||a.action==='deduplicate'){const seen=new Set();result=rows.map(r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,String(v).trim()]))).filter(r=>{const k=JSON.stringify(r);if(seen.has(k))return false;seen.add(k);return true;});}else if(a.action==='sort'||a.action==='filter'){if(!col||!(col in rows[0]))throw workerToolError('The requested CSV column does not exist.');if(a.action==='sort')result=[...rows].sort((x,y)=>(a.direction==='desc'?-1:1)*String(x[col]??'').localeCompare(String(y[col]??''),undefined,{numeric:true}));else result=rows.filter(r=>String(r[col]??'').toLowerCase().includes(String(a.value??'').toLowerCase()));}else if(a.action==='summary'){return{rowCount:rows.length,columns:Object.keys(rows[0]),missingByColumn:Object.fromEntries(Object.keys(rows[0]).map(k=>[k,rows.filter(r=>!String(r[k]??'').trim()).length])),duplicateRows:rows.length-new Set(rows.map(JSON.stringify)).size};}else if(a.action==='export')return{csv:workerCsvString(rows),rowCount:rows.length};else if(a.action!=='read')throw workerToolError('Choose read, clean, summary, sort, filter, deduplicate or export.');return{action:a.action,rows:result,rowCount:result.length,csv:workerCsvString(result)};}
 function workerB64(bytes){let bin='';const a=new Uint8Array(bytes);for(let i=0;i<a.length;i+=0x8000)bin+=String.fromCharCode(...a.subarray(i,i+0x8000));return btoa(bin);}
 
+async function workerEnsureStorageBucket(base,key,bucket){
+ const headers={apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json'};
+ const create=await fetch(base+'/storage/v1/bucket',{method:'POST',headers,body:JSON.stringify({id:bucket,name:bucket,public:false,file_size_limit:8388608}),signal:AbortSignal.timeout(12000)});
+ if(create.ok||create.status===409)return;
+ const detail=(await create.text()).slice(0,180);
+ throw workerToolError('Preview storage bucket could not be prepared (HTTP '+create.status+'). '+detail);
+}
 async function workerSaveFile(env,{name,mime,bytes,folder}){
  const base=supabaseBase(env),key=supabaseServiceKey(env),bucket=String(env.MEDIA_BUCKET||'pelex-media');
  if(!base||!key)throw workerToolError('File storage is not configured on the Worker.');
  if(!(bytes instanceof Uint8Array)||!bytes.length)throw workerToolError('The file is empty.');
+ await workerEnsureStorageBucket(base,key,bucket);
  if(bytes.length>8*1024*1024)throw workerToolError('The file exceeds the 8 MB limit.');
  const safe=String(name||'file').replace(/[^A-Za-z0-9._-]/g,'_').slice(0,80)||'file';
  const dir=folder==='images'?'images':'files';
