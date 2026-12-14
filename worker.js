@@ -843,7 +843,11 @@ async function workerSaveFile(env,{name,mime,bytes,folder}){
  const payload=path+'|'+safe+'|'+expires;
  const hkey=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  const signature=hex(await crypto.subtle.sign('HMAC',hkey,enc.encode(payload)));
- const host=String(env.PUBLIC_WORKER_URL||'https://pelex-edge-shield.pelumiephraim9.workers.dev').replace(/\/+$/,'');
+ const configuredHost=String(env.PUBLIC_WORKER_URL||'').trim();
+ if(!configuredHost)throw workerToolError('Set PUBLIC_WORKER_URL to the Pelex Preview backend URL before generating file links.');
+ let parsedHost;try{parsedHost=new URL(configuredHost);}catch(_){throw workerToolError('PUBLIC_WORKER_URL must be a valid HTTPS preview backend URL.');}
+ if(parsedHost.protocol!=='https:')throw workerToolError('PUBLIC_WORKER_URL must use HTTPS.');
+ const host=parsedHost.origin.replace(/\/+$/,'');
  const query='?path='+encodeURIComponent(path)+'&name='+encodeURIComponent(safe)+'&expires='+expires+'&sig='+signature;
  return {url:host+'/media/download'+query+'&view=1',downloadUrl:host+'/media/download'+query,expiresIn:172800,bytes:bytes.length};
 }
