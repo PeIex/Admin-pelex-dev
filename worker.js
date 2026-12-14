@@ -1108,6 +1108,7 @@ export default {
         providers,
         models: { configured: configuredModels, note: 'Only model IDs explicitly set in Worker variables are listed; provider credentials do not prove model availability.' },
         integrations,
+        workers_ai: { binding: !!(env.AI && typeof env.AI.run === 'function'), binding_name: 'AI', voice_transcription_model: '@cf/openai/whisper-large-v3-turbo', voice_generation_model: '@cf/deepgram/aura-2-en' },
         agents,
         tools: { count: toolInventory.length, migrated: toolInventory.filter(t => t.migration === 'worker_native').length, partial: toolInventory.filter(t => t.migration === 'worker_partial').length, pending: toolInventory.filter(t => t.migration === 'not_migrated_to_worker').length, inventory: toolInventory },
         security: { guest_chat_captcha_required: false, signup_signin_captcha: 'frontend_flow_not_yet_migrated', rate_limits: 'backend policy must be ported and verified' },
