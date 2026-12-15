@@ -619,7 +619,7 @@ async function streamNativeChat(request,env,reply,cors) {
   const encStream=new TextEncoder();
   const body=new ReadableStream({
     start(controller) {
-      const send=(event,data)=>{try{controller.enqueue(encStream.encode('event: '+event+'\\ndata: '+JSON.stringify(data)+'\\n\\n'));}catch(_){}};
+      const send=(event,data)=>{try{controller.enqueue(encStream.encode('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'));}catch(_){}};
       const onStep=label=>send('step',{label});
       (async()=>{
         try{
